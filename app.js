@@ -163,10 +163,10 @@ function montarShell() {
         '<div class="rodape-lateral" id="rodapeLateral"></div>' +
       '</aside>' +
       '<a class="pular-conteudo" href="#pagina">Ir para o conteúdo</a><main class="conteudo">' +
-        '<header class="topo">' +
+        '<header class="topo silk-faixa" data-tom="petroleo">' +
           '<button class="hamburguer" id="btnMenu" aria-label="Menu">☰</button>' +
-          '<div><h1 id="tituloTela">Painel</h1><div class="sub" id="subTela"></div></div>' +
-          '<div class="dir" id="acoesTopo"></div>' +
+          '<img class="silk-imagem" src="silk-compacto.webp" alt="" width="72" height="80"><div class="silk-texto"><p class="silk-contexto">IMPRESILK · COMPRAS</p><h1 id="tituloTela">Painel</h1><div class="sub" id="subTela"></div></div>' +
+          '<div class="dir silk-acoes" id="acoesTopo"></div>' +
         '</header>' +
         '<div class="pagina" id="pagina" tabindex="-1"></div>' +
       '</main>' +

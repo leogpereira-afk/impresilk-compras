@@ -3,6 +3,7 @@
    continua servindo o arquivo velho. */
 const CACHE = 'compras-shell-v23';
 const ARQUIVOS = [
+  './silk-design.css', './silk-compacto.webp',
   './icons/logo-impresilk.png', './icons/logo-impresilk-branco.png', './', './index.html', './styles.css', './config.js', './store.js', './ui.js',
   './pdf.js', './qualificacao.js', './compras.js', './acervo.js', './cotacao.js', './app.js', './inteligencia.js', './conferencia.js', './rede.js', './produtos.js', './transporte.js',
   './libs/jspdf.umd.min.js', './auth.js',
