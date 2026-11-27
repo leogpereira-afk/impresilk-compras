@@ -90,7 +90,7 @@ function linhasAcompanhamento() {
     const conferencia = sc.conferenciaAcompanhamento;
     const status = conferencia?.status ?? automatico;
     return {
-      sc, automatico, movimentada:contexto.movimentada, data: fonte?.carimboTexto ?? dataAcompanhamento(sc.criadoEm), numero, numeroVinculado, pessoa, materiais,
+      sc, automatico, ordens:contexto.ordens, movimentada:contexto.movimentada, data: fonte?.carimboTexto ?? dataAcompanhamento(sc.criadoEm), numero, numeroVinculado, pessoa, materiais,
       mes: dataEntregaLocal(sc.criadoEm).slice(0,7), arquivada: !!sc.arquivadoAcompanhamento,
       setor: fonte?.setorTexto ?? sc.setor ?? '', status, aviso: usarFonte ? '' : atual.aviso,
       finalizada: ['RECEBIDO','CANCELADO'].includes(status) && (
@@ -227,6 +227,28 @@ function editarStatusAcompanhamento(linha) {
   };
 }
 
+function materiaisNaGradeAcompanhamento(linha) {
+  const {sc, materiais} = linha;
+  if (sc.origem === 'planilha de compras' || !(sc.itens || []).length) return materiais.map(esc).join('\n');
+  return sc.itens.map(item => {
+    const movimentos = historicoItemSC(sc, item, linha.ordens || []);
+    const recebido = movimentos.reduce((total,m) => total + m.recebido, 0);
+    const pedido = Math.max(0, Number(item.qtd) || 0);
+    const completo = pedido > 0 && recebido + 0.001 >= pedido;
+    const qtd = n => quantidadeAcompanhamento.format(n);
+    const estado = recebido > 0
+      ? '<span class="acomp-material-estado'+(completo?' recebido':' parcial')+'">'+(completo?'✓ Recebido':'Recebido')+' · '+esc(qtd(recebido))+' / '+esc(qtd(pedido))+'</span>'
+      : '';
+    const podeReceber = !linha.arquivada && !sc._pendente && podeVer('recebimento') && !completo;
+    const acoes = podeReceber ? movimentos.filter(m => SIT_ESPERANDO.includes(m.oc.situacao) &&
+      m.linha.id != null && m.recebido + 0.001 < m.qtd).map(m =>
+      '<button type="button" class="acomp-marcar-recebido" data-marcar-recebido="'+esc(m.oc.id)+'" data-item-origem="'+esc(item.id)+'" data-item-oc="'+esc(m.linha.id)+'">Marcar recebido'+
+      (movimentos.length > 1 ? ' · '+esc(m.oc.codigo || 'ordem') : '')+'</button>').join('') : '';
+    return '<div class="acomp-material" data-item-acomp="'+esc(item.id)+'"><span>'+esc(descritivoAcompanhamento(item))+'</span>'+
+      (estado || acoes ? '<span class="acomp-material-acoes">'+estado+acoes+'</span>' : '')+'</div>';
+  }).join('\n');
+}
+
 function registroAcompanhamento(linha, indice, abertas, podeArquivar) {
   const { sc, numero, pessoa, data, materiais, setor, status } = linha;
   const idDetalhes = 'acomp-itens-' + indice, aberto = abertas.has(String(sc.id));
@@ -238,7 +260,7 @@ function registroAcompanhamento(linha, indice, abertas, podeArquivar) {
       '<a href="' + esc(detalhe) + '" aria-label="Abrir solicitação ' + esc(descricao) + '">' + esc(data || sc.codigo || 'Abrir solicitação') + '</a>') + '</div></td>' +
     '<td data-rotulo="O.S."><span class="acomp-numero-os">'+esc(numero)+'</span>' +
     (podeVincularOS('sc',sc) ? '<button type="button" class="acomp-vincular-os acomp-acao-texto">'+(linha.numeroVinculado ? 'Alterar O.S.' : 'Vincular O.S.')+'</button>' : '') +
-    '</td><td data-rotulo="Solicitante">' + esc(pessoa) + '</td><td class="acomp-materiais" data-rotulo="Material e quantidade">' + materiais.map(esc).join('\n') + '</td>' +
+    '</td><td data-rotulo="Solicitante">' + esc(pessoa) + '</td><td class="acomp-materiais" data-rotulo="Material e quantidade">' + materiaisNaGradeAcompanhamento(linha) + '</td>' +
     '<td data-rotulo="Setor">' + esc(setor) + '</td><td data-rotulo="Status">' + seloStatusAcompanhamento(linha, podeArquivar && !linha.arquivada && !sc._pendente) + (linha.aviso ? '<small class="acomp-aviso">' + esc(linha.aviso) + '</small>' : '') +
     (sc.planilhaCompras && String(sc.planilhaCompras.status || '') !== status ? '<small class="acomp-aviso">Na planilha · '+esc(sc.planilhaCompras.status || 'Em branco')+'</small>' : '') +
     (linha.arquivada && podeArquivar ? '<button type="button" class="btn pequeno acomp-restaurar">Restaurar</button>' : '') + '</td></tr>' +
@@ -271,7 +293,7 @@ TELAS.acompanhamento = function (el) {
     '<label>Setor<select id="acomp-setor">' + opcoesFiltroAcompanhamento(opcoesSetor,filtro.setor) + '</select></label>' +
     '<label>Status<select id="acomp-status">' + opcoesFiltroAcompanhamento(opcoesStatus,filtro.status) + '</select></label>' +
     '<button type="button" class="btn" id="acomp-limpar">Limpar filtros</button></div>' +
-    '<div class="acomp-resumo"><p class="legenda" id="acomp-contagem" role="status"></p>' +
+    '<div class="acomp-resumo"><p class="legenda" id="acomp-contagem" role="status"></p><button type="button" class="btn primario" id="acomp-nova-grade">+ Adicionar demanda</button>' +
     (podeArquivar ? '<button type="button" class="btn" id="acomp-arquivar" hidden>Arquivar mês conferido</button>' : '')+'</div><div class="acomp-rolagem" tabindex="0" role="region" aria-label="Solicitações de compras">' +
     '<table class="acomp-tabela" aria-label="Acompanhamento de compras"><colgroup>' + '<col>'.repeat(6) + '</colgroup><thead><tr>' +
     '<th scope="col"><button type="button" class="acomp-ordenar" title="Inverter ordem cronológica">' + colunasAcompanhamento[0] + ' <span aria-hidden="true"></span></button></th>' +
@@ -362,6 +384,19 @@ TELAS.acompanhamento = function (el) {
     return gravarArquivo(ids,false,mesEscolhido);
   };
   tabela.addEventListener('click', evento => {
+    const marcar = evento.target.closest('[data-marcar-recebido]');
+    if (marcar) {
+      const linha = exibidas[Number(marcar.closest('tbody').dataset.indice)];
+      const sc = achar('sc', linha.sc.id), ordem = achar('oc', marcar.dataset.marcarRecebido);
+      const item = (sc?.itens || []).find(i => String(i.id) === marcar.dataset.itemOrigem);
+      const movimento = item && ordem && historicoItemSC(sc,item,[ordem]).find(m =>
+        String(m.linha.id) === marcar.dataset.itemOc && SIT_ESPERANDO.includes(ordem.situacao) && m.recebido + 0.001 < m.qtd);
+      if (linha.arquivada || !sc || sc.arquivadoAcompanhamento || sc._pendente || !podeVer('recebimento') || !movimento) {
+        toast('O item ou a ordem mudou. Atualize para conferir.','ruim'); return;
+      }
+      telaReceberOC(ordem, movimento.linha.id);
+      return;
+    }
     const os = evento.target.closest('.acomp-vincular-os');
     if (os) {
       const linha = exibidas[Number(os.closest('tbody').dataset.indice)];
@@ -400,5 +435,6 @@ TELAS.acompanhamento = function (el) {
     desenhar();
   };
   document.getElementById('acomp-nova').onclick = novaSolicitacaoInterna;
+  el.querySelector('#acomp-nova-grade').onclick = novaSolicitacaoInterna;
   desenhar();
 };
