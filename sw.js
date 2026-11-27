@@ -1,7 +1,7 @@
 /* Service worker — deixa o app abrir sem internet (a obra costuma ter sinal ruim).
    Regra do kit: SUBIR o número do CACHE a cada publicação, senão o navegador
    continua servindo o arquivo velho. */
-const CACHE = 'compras-shell-v28';
+const CACHE = 'compras-shell-v29';
 const ARQUIVOS = [
   './acompanhamento.css', './acompanhamento.js', './detalhes-acompanhamento.js', './detalhes-acompanhamento.css', './rh-solicitante.js',
   './silk-design.css', './icons/silk-compacto.webp',

@@ -4,7 +4,7 @@ import {JSDOM} from 'jsdom';
 
 const dom = new JSDOM('<header></header><main></main>',{runScripts:'outside-only',url:'https://compras.invalid/'});
 const w = dom.window, doc = w.document, main = doc.querySelector('main');
-w.eval(['ui.js','qualificacao.js','compras.js','vinculo-os.js','transporte.js','detalhes-acompanhamento.js','acompanhamento.js'].map(f=>readFileSync(f,'utf8')).join('\n')+'\nwindow.grade=TELAS.acompanhamento;');
+w.eval(['ui.js','qualificacao.js','compras.js','vinculo-os.js','transporte.js','rede.js','detalhes-acompanhamento.js','acompanhamento.js'].map(f=>readFileSync(f,'utf8')).join('\n')+'\nwindow.grade=TELAS.acompanhamento;');
 w.S = {perfil:'escritorio',reg:{sc:[],oc:[],cot:[]}};
 w.lista = col => w.S.reg[col] || [];
 w.achar = (col,id) => w.lista(col).find(r=>r.id===id);
@@ -112,6 +112,26 @@ assert.equal($('.acomp-editar-status'),null);
 row('OS vinc').querySelector('.acomp-restaurar').click();await esperar();
 assert.equal(rows().length,27);assert.equal(vinc.arquivadoAcompanhamento,undefined);
 $('[data-arquivo="ativos"]').click();assert.equal(rows().length,3);
+const pendente = {id:'teste-pendente',situacao:'em_compra',criadoEm:'2026-03-03T12:00:00Z',
+  os:{numero:'Pendente'},itens:[{id:'linha',qtd:2,unid:'un',descricao:'Material de teste'}]};
+const ordemPendente = {id:'ordem-pendente',codigo:'OC exemplo',situacao:'confirmada',scIds:[pendente.id],
+  itens:[{id:'linha',origemScId:pendente.id,origemScItemId:'linha',qtd:2,unid:'un',descricao:'Material de teste'}],recebimentos:[]};
+w.S.reg.sc.push(pendente);w.S.reg.oc.push(ordemPendente);w.render();
+row('Pendente').querySelector('.acomp-editar-status').click();
+assert.deepEqual([...dialog().querySelectorAll('option')].map(o=>o.value),
+  ['','ORÇANDO','COMPRADO','PARCIALMENTE RECEBIDO','RECEBIDO','CANCELADO']);
+selecionar(dialog().querySelector('select'),'RECEBIDO');
+assert.equal(dialog().querySelector('[data-origens-status]').hidden,false);
+const antesChamadas=chamadas.length;
+clicarDialog('Salvar status');await esperar();
+assert.match(dialog().querySelector('[role=alert]').textContent,/quantidade que chegou/);
+assert.equal(chamadas.length,antesChamadas);
+dialog().querySelector('[data-receber-ordem]').click();
+assert.match(dialog().textContent,/Recebimento.*OC exemplo/);
+assert.equal(dialog().querySelector('[data-rec]').value,'');
+clicarDialog('Voltar');
+w.S.reg.sc = w.S.reg.sc.filter(s=>s.id!==pendente.id);
+w.S.reg.oc = w.S.reg.oc.filter(o=>o.id!==ordemPendente.id);
 w.S.perfil='obra';w.render();
 assert.equal($('.acomp-editar-status'),null);assert.equal($('#acomp-arquivar'),null);
 $('[data-arquivo="arquivados"]').click();assert.equal($('.acomp-restaurar'),null);

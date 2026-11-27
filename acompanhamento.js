@@ -121,9 +121,8 @@ function opcoesStatusDoPedido(linha) {
   const sc = linha.sc;
   if (sc.situacao === 'recusada') return [];
   if (sc.origem !== 'planilha de compras' && sc.situacao === 'cancelada') return ['CANCELADO'];
-  if (!linha.movimentada) return ['',...statusPlanilhaCompras];
   if (linha.automatico === 'RECEBIDO') return ['RECEBIDO'];
-  return ['',...statusPlanilhaCompras.filter(s => !['RECEBIDO','CANCELADO'].includes(s))];
+  return ['',...statusPlanilhaCompras];
 }
 
 function editarStatusAcompanhamento(linha) {
@@ -142,6 +141,15 @@ function editarStatusAcompanhamento(linha) {
     const gravacoes = [...fundo.querySelectorAll('footer button')].slice(1);
     for (const b of gravacoes) b.disabled = true;
     try {
+      if (novo !== null && ['PARCIALMENTE RECEBIDO','RECEBIDO','CANCELADO'].includes(novo) &&
+          linha.movimentada && linha.automatico !== novo) {
+        erro.hidden = false;
+        erro.textContent = novo !== 'CANCELADO'
+          ? 'Para atualizar o recebimento, registre a quantidade que chegou na ordem de compra vinculada.'
+          : 'Para cancelar, confira a ordem de compra ou a cotação vinculada.';
+        fundo.querySelector('[data-origens-status]').hidden = false;
+        return;
+      }
       if (novo !== null && ['RECEBIDO','CANCELADO'].includes(novo)) {
         const pergunta = novo === 'RECEBIDO' ? 'Você conferiu o recebimento de todos os materiais deste pedido?' : 'Você conferiu o cancelamento deste pedido?';
         if (!await confirmar(pergunta,{titulo:'Conferir status do pedido',ok:'Confirmar '+novo.toLowerCase()})) return;
@@ -166,6 +174,18 @@ function editarStatusAcompanhamento(linha) {
   const acoes = [{texto:'Voltar',aoClicar:fecharEste}];
   if (conferencia) acoes.push({texto:linha.movimentada || !fonte ? 'Voltar ao automático' : 'Voltar ao original',aoClicar:f => salvarStatus(f,null)});
   if (opcoes.length) acoes.push({texto:'Salvar status',classe:'primario',aoClicar:f => salvarStatus(f,f.querySelector('select').value)});
+  const movimentos = movimentosAcompanhamento();
+  const contexto = contextoPedidoAcompanhamento(sc, movimentos);
+  const acoesOrigens = contexto.ordens.map(ordem => {
+    const disponivel = !['rascunho','cancelada','entregue'].includes(ordem.situacao) &&
+      (ordem.itens || []).some(item => Math.max(0, (Number(item.qtd) || 0) - jaRecebido(ordem,item.id)) > 0);
+    return '<div class="barra-acoes">' + (disponivel
+      ? '<button type="button" class="btn primario" data-receber-ordem="' + esc(ordem.id) + '">Registrar recebimento · ' + esc(ordem.codigo || 'ordem') + '</button>'
+      : '') + '<a class="btn" href="#/compras/' + encodeURIComponent(ordem.id) + '">Abrir ' + esc(ordem.codigo || 'ordem') + '</a></div>';
+  }).join('');
+  const cotacoes = lista('cot').filter(c => movimentos.cotacoesAbertas.has(String(c.id)) &&
+    ((sc.cotIds || []).includes(c.id) || (c.scIds || []).includes(sc.id) || (c.itens || []).some(i => i.origemScId === sc.id)));
+  const acoesCotacoes = cotacoes.map(c => '<a class="btn" href="#/cotacoes/' + encodeURIComponent(c.id) + '">Abrir ' + esc(c.codigo || 'cotação') + '</a>').join('');
   const fundo = abrirModal({titulo:'Alterar status do pedido',corpo:
     '<p>'+esc(sc.codigo || linha.data)+(linha.numero ? ' · O.S. '+esc(linha.numero) : '')+'</p>'+
     (opcoes.length ? '<label class="acomp-selecao-status">Status no acompanhamento<select>'+opcoesFiltroAcompanhamento(opcoes,linha.status)+'</select></label>' : '<p>Solicitação recusada.</p>')+
@@ -173,7 +193,25 @@ function editarStatusAcompanhamento(linha) {
     (linha.movimentada || !fonte ? '<p>Status pelo fluxo de compras · '+esc(linha.automatico || 'Sem status')+'</p>' : '')+
     (conferencia ? '<p>Última alteração · '+esc(dataAcompanhamento(conferencia.em))+' · '+esc(conferencia.por || '')+'</p>' : '')+
     '<p class="legenda">Quantidades e saldos vêm das ordens e dos recebimentos registrados.</p>'+
-    '<p class="aviso ruim" role="alert" hidden></p><button type="button" class="btn" data-rever-status hidden>Rever status atual</button>',acoes});
+    '<p class="aviso ruim" role="alert" hidden></p><div data-origens-status hidden>' + acoesOrigens + acoesCotacoes + '</div>' +
+    '<button type="button" class="btn" data-rever-status hidden>Rever status atual</button>',acoes});
+  const seletorStatus = fundo.querySelector('select');
+  if (seletorStatus) seletorStatus.addEventListener('change', () => {
+    const precisaConferir = linha.movimentada && seletorStatus.value !== linha.automatico &&
+      ['PARCIALMENTE RECEBIDO','RECEBIDO','CANCELADO'].includes(seletorStatus.value);
+    fundo.querySelector('[data-origens-status]').hidden = !precisaConferir;
+  });
+  fundo.querySelectorAll('[data-receber-ordem]').forEach(botao => {
+    botao.onclick = () => {
+      const ordem = achar('oc', botao.dataset.receberOrdem);
+      if (!ordem || ordem.apagadoEm || ['rascunho','cancelada','entregue'].includes(ordem.situacao)) {
+        toast('A ordem mudou. Atualize para conferir.', 'ruim'); return;
+      }
+      fecharEste(fundo);
+      telaReceberOC(ordem);
+    };
+  });
+  fundo.querySelectorAll('[data-origens-status] a').forEach(link => link.addEventListener('click', () => fecharEste(fundo)));
   const rever = fundo.querySelector('[data-rever-status]');
   rever.onclick = async () => {
     rever.disabled = true;
