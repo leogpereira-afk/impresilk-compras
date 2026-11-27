@@ -239,7 +239,8 @@ function materiaisNaGradeAcompanhamento(linha) {
     const estado = recebido > 0
       ? '<span class="acomp-material-estado'+(completo?' recebido':' parcial')+'">'+(completo?'✓ Recebido':'Recebido')+' · '+esc(qtd(recebido))+' / '+esc(qtd(pedido))+'</span>'
       : '';
-    const podeReceber = !linha.arquivada && !sc._pendente && podeVer('recebimento') && !completo;
+    const podeReceber = !linha.arquivada && !sc._pendente && podeVer('recebimento') && !completo &&
+      (typeof abaPodeEscrever !== 'function' || abaPodeEscrever());
     const acoes = podeReceber ? movimentos.filter(m => SIT_ESPERANDO.includes(m.oc.situacao) &&
       m.linha.id != null && m.recebido + 0.001 < m.qtd).map(m =>
       '<button type="button" class="acomp-marcar-recebido" data-marcar-recebido="'+esc(m.oc.id)+'" data-item-origem="'+esc(item.id)+'" data-item-oc="'+esc(m.linha.id)+'">Marcar recebido'+
@@ -271,7 +272,8 @@ TELAS.acompanhamento = function (el) {
   const linhas = linhasAcompanhamento();
   const filtro = S.filtroAcompanhamento ||= { busca: '', setor: '', status: '', recentes: false };
   const abertas = S.acompanhamentoAberto ||= new Set();
-  const podeArquivar = ['direcao','escritorio'].includes(S.perfil) && (typeof abaPodeEscrever !== 'function' || abaPodeEscrever());
+  const podeEditar = typeof abaPodeEscrever !== 'function' || abaPodeEscrever();
+  const podeArquivar = ['direcao','escritorio'].includes(S.perfil) && podeEditar;
   const meses = [...new Set(linhas.map(l => l.mes).filter(Boolean))].sort().reverse();
   if (!meses.includes(filtro.mes)) filtro.mes = '';
   const formatoMes = new Intl.DateTimeFormat('pt-BR',{month:'long',year:'numeric',timeZone:'UTC'});
@@ -283,7 +285,7 @@ TELAS.acompanhamento = function (el) {
   const opcoesSetor = [['','Todos os setores'], ...setores.map(nome => [nome,nome])];
   const todosStatus = new Set([...statusPlanilhaCompras, ...linhas.map(l => l.status).filter(Boolean)]);
   const opcoesStatus = [['','Todos os status'], ...[...todosStatus].map(nome => [nome,nome]), ['__vazio','Sem status']];
-  cabecalho('Acompanhamento de compras', 'Solicitações por O.S.', '<button type="button" class="btn primario" id="acomp-nova">+ Nova solicitação</button>');
+  cabecalho('Acompanhamento de compras', 'Solicitações por O.S.', '<button type="button" class="btn primario" id="acomp-nova"'+(podeEditar?'':' disabled')+'>+ Nova solicitação</button>');
   el.innerHTML = '<div class="acomp-conteudo"><nav class="cot-etapas acomp-abas" aria-label="Situação no acompanhamento">' +
     '<button type="button" class="cot-chip" data-arquivo="ativos">Ativos <b>'+(linhas.length-historicos)+'</b></button>'+
     '<button type="button" class="cot-chip" data-arquivo="arquivados">Arquivados <b>'+historicos+'</b></button></nav><div class="acomp-filtros">' +
@@ -293,7 +295,7 @@ TELAS.acompanhamento = function (el) {
     '<label>Setor<select id="acomp-setor">' + opcoesFiltroAcompanhamento(opcoesSetor,filtro.setor) + '</select></label>' +
     '<label>Status<select id="acomp-status">' + opcoesFiltroAcompanhamento(opcoesStatus,filtro.status) + '</select></label>' +
     '<button type="button" class="btn" id="acomp-limpar">Limpar filtros</button></div>' +
-    '<div class="acomp-resumo"><p class="legenda" id="acomp-contagem" role="status"></p><button type="button" class="btn primario" id="acomp-nova-grade">+ Adicionar demanda</button>' +
+    '<div class="acomp-resumo"><p class="legenda" id="acomp-contagem" role="status"></p><button type="button" class="btn primario" id="acomp-nova-grade"'+(podeEditar?'':' disabled')+'>+ Adicionar demanda</button>' +
     (podeArquivar ? '<button type="button" class="btn" id="acomp-arquivar" hidden>Arquivar mês conferido</button>' : '')+'</div><div class="acomp-rolagem" tabindex="0" role="region" aria-label="Solicitações de compras">' +
     '<table class="acomp-tabela" aria-label="Acompanhamento de compras"><colgroup>' + '<col>'.repeat(6) + '</colgroup><thead><tr>' +
     '<th scope="col"><button type="button" class="acomp-ordenar" title="Inverter ordem cronológica">' + colunasAcompanhamento[0] + ' <span aria-hidden="true"></span></button></th>' +
@@ -391,7 +393,8 @@ TELAS.acompanhamento = function (el) {
       const item = (sc?.itens || []).find(i => String(i.id) === marcar.dataset.itemOrigem);
       const movimento = item && ordem && historicoItemSC(sc,item,[ordem]).find(m =>
         String(m.linha.id) === marcar.dataset.itemOc && SIT_ESPERANDO.includes(ordem.situacao) && m.recebido + 0.001 < m.qtd);
-      if (linha.arquivada || !sc || sc.arquivadoAcompanhamento || sc._pendente || !podeVer('recebimento') || !movimento) {
+      if (linha.arquivada || !sc || sc.arquivadoAcompanhamento || sc._pendente || !podeVer('recebimento') ||
+          (typeof abaPodeEscrever === 'function' && !abaPodeEscrever()) || !movimento) {
         toast('O item ou a ordem mudou. Atualize para conferir.','ruim'); return;
       }
       telaReceberOC(ordem, movimento.linha.id);
