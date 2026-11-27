@@ -1,4 +1,4 @@
-import { validarDocumento, totalRecebido, situacaoSolicitacao, ordemDaSolicitacao, validarCompromissos } from "../_shared/integridade.ts";
+import { validarDocumento, totalRecebido, situacaoSolicitacao, ordemDaSolicitacao, validarCompromissos, podeArquivarSC, baseConferenciaSC, impedimentoStatusSC, situacaoDoStatusPlanilha } from "../_shared/integridade.ts";
 import { consultarVendedoresPublicos } from "../_shared/vendedores.ts";
 import { validarRede, ErroRede } from "../_shared/rede.ts";
 // ============================================================================
@@ -166,7 +166,14 @@ function solicitacoesVinculadas(col: string, registro: any, contexto: any[], ant
       (ordemDaSolicitacao(sc, registro) || (anterior && ordemDaSolicitacao(sc, anterior)))).map(sc => sc.id);
   }
   if (col !== "cot") return [];
-  return [...new Set<string>([...(registro?.scIds || []), ...(registro?.itens || []).map((i: any) => i.origemScId)].filter((id: any) => typeof id === "string" && id))];
+  const ids = new Set<string>();
+  for (const cot of [registro, anterior].filter(Boolean)) {
+    for (const sid of [...(cot.scIds || []), ...(cot.itens || []).map((i: any) => i.origemScId)]) {
+      if (typeof sid === "string" && sid) ids.add(sid);
+    }
+    for (const sc of contexto) if (sc._col === "sc" && !sc.apagadoEm && sc.cotIds?.includes(cot.id)) ids.add(sc.id);
+  }
+  return [...ids];
 }
 
 // O RH guarda o ID atual em registros/colaboradores. O apelido é o login
@@ -231,6 +238,30 @@ async function itensDoCadastro(itens: any, anteriores: any[] = []) {
   });
 }
 
+function revalidarAcompanhamento(sc: any, ordens: any[], cotacoes: any[], por: string): boolean {
+  const expirou = sc.conferenciaAcompanhamento && sc.conferenciaAcompanhamento.base !== baseConferenciaSC(sc, ordens, cotacoes);
+  if (expirou) delete sc.conferenciaAcompanhamento;
+  const voltou = sc.arquivadoAcompanhamento && !podeArquivarSC(sc, ordens, cotacoes);
+  if (voltou) delete sc.arquivadoAcompanhamento;
+  if (!expirou && !voltou) return false;
+  const movimento = voltou ? "Pedido retornou aos ativos após mudança no saldo." : "Status automático retomado após mudança nos movimentos do pedido.";
+  sc.historico = unirPorId(sc.historico, [{id:idNovo(), em:agora(), por, o_que:movimento}]);
+  return true;
+}
+
+function idValidoAcompanhamento(id: unknown): id is string {
+  return typeof id === "string" && id.trim().length > 0 && id.length <= 200;
+}
+
+const mesLocal = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Sao_Paulo", year: "numeric", month: "2-digit" });
+function mesDaSolicitacao(sc: any): string {
+  if (!sc.criadoEm) return "";
+  const data = new Date(sc.criadoEm);
+  if (!Number.isFinite(data.getTime())) return "";
+  const partes = mesLocal.formatToParts(data);
+  return partes.find(p => p.type === "year")?.value + "-" + partes.find(p => p.type === "month")?.value;
+}
+
 /* ── Gravação: onde mora a inteligência do sistema ─────────────────────────── */
 async function gravar(col: string, registro: any, por: string, quem?: Quem | null): Promise<any> {
   if (!Object.hasOwn(COLECOES, col)) throw new ErroRede("Coleção desconhecida: " + col);
@@ -259,6 +290,16 @@ async function gravar(col: string, registro: any, por: string, quem?: Quem | nul
       for (const k of ["recebimentos", "historico", "nf", "recebidoEm"]) if (k in original) entrada[k] = original[k];
     }
     if (!antigo || col === "sc" || col === "oc") { entrada = { ...entrada }; delete entrada.criadoEm; delete entrada.criadoPor; }
+    if (col === "sc") {
+      if (antigo?.origem === "planilha de compras" || entrada.origem === "planilha de compras") {
+        throw new ErroRede("Use o Acompanhamento para conferir um pedido histórico da planilha.");
+      }
+      // Estes campos só podem nascer na importação ou nas ações de conferência.
+      // Assim, salvar um formulário antigo também preserva seu arquivamento atual.
+      delete entrada.planilhaCompras;
+      delete entrada.arquivadoAcompanhamento;
+      delete entrada.conferenciaAcompanhamento;
+    }
     registro = quem ? reporEscondidos(quem, col, entrada, antigo) : entrada;
     if (quem) {
       const motivo = motivoRecusa(quem, col, registro, antigo);
@@ -356,8 +397,9 @@ async function gravar(col: string, registro: any, por: string, quem?: Quem | nul
       }
     }
     if (col === "sc") {
-      const relacionadas = contexto.filter(r => ["oc", "cot"].includes(r._col));
-      novo.situacao = situacaoSolicitacao(novo, relacionadas.filter(r => r._col === "oc"), relacionadas.filter(r => r._col === "cot"));
+      const ordens = contexto.filter(r => r._col === "oc"), cotacoes = contexto.filter(r => r._col === "cot");
+      novo.situacao = situacaoSolicitacao(novo, ordens, cotacoes);
+      revalidarAcompanhamento(novo, ordens, cotacoes, por);
     }
 
     validarCompromissos(col, novo, antigo, contexto);
@@ -397,11 +439,16 @@ async function atualizarSolicitacoes(ids: string[], por: string) {
   for (const id of new Set(ids)) {
     await atualizarNegocio("sc", id, async (atual, contexto) => {
       if (!atual || atual.apagadoEm) return null;
-      const relacionados = contexto.filter(r => ["oc", "cot"].includes(r._col));
-      const situacao = situacaoSolicitacao(atual, relacionados.filter(r => r._col === "oc"), relacionados.filter(r => r._col === "cot"));
-      if (situacao === atual.situacao) return null;
-      return { ...atual, situacao, atualizadoEm: agora(), atualizadoPor: por,
-        historico: unirPorId(atual.historico, [{ id: idNovo(), em: agora(), por, o_que: "Saldo dos materiais conferido: " + situacao }]) };
+      const ordens = contexto.filter(r => r._col === "oc"), cotacoes = contexto.filter(r => r._col === "cot");
+      const situacao = situacaoSolicitacao(atual, ordens, cotacoes);
+      const novo = { ...atual, situacao };
+      const mudou = revalidarAcompanhamento(novo, ordens, cotacoes, por);
+      if (!mudou && situacao === atual.situacao) return null;
+      novo.atualizadoEm = agora(); novo.atualizadoPor = por;
+      if (situacao !== atual.situacao) novo.historico = unirPorId(novo.historico, [
+        { id: idNovo(), em: novo.atualizadoEm, por, o_que: "Saldo dos materiais conferido: " + situacao }
+      ]);
+      return novo;
     });
     await marcarMudanca("sc");
   }
@@ -464,7 +511,7 @@ Deno.serve(async (req) => {
   const cfg = await lerCfg();
 
   // Identidade: o crachá da Central de Acessos no header Authorization.
-  const ESCRITAS = ["salvarLote", "apagar", "esvaziarLixeira", "reiniciarNumeracao", "restaurarItem", "salvarCfg", "restaurar"];
+  const ESCRITAS = ["arquivarAcompanhamento", "restaurarAcompanhamento", "alterarStatusAcompanhamento", "salvarLote", "apagar", "esvaziarLixeira", "reiniciarNumeracao", "restaurarItem", "salvarCfg", "restaurar"];
   const quem: Quem | null = await identificarPorCracha(req, ESCRITAS.includes(action));
   const autenticado = !!quem;
   // Nome que vai para o histórico: se o acesso é próprio, o nome do cadastro
@@ -697,6 +744,82 @@ Deno.serve(async (req) => {
       // o Mubisys de novo (25-40s por requisição, e engasga com 4+ paralelas).
       // Devolve só o que o pedido precisa: cliente, contato e itens — sem
       // valores de venda (o preço da O.S. não é assunto do Compras).
+      case "arquivarAcompanhamento": {
+        const mes = body.mes;
+        if (typeof mes !== "string" || !/^\d{4}-(0[1-9]|1[0-2])$/.test(mes)) throw new ErroRede("Escolha o mês dos pedidos.");
+        if (!Array.isArray(body.ids) || !body.ids.length || body.ids.length > 25 || !body.ids.every(idValidoAcompanhamento)) {
+          throw new ErroRede("Selecione de 1 a 25 solicitações por lote.");
+        }
+        const arquivados: string[] = [], recusados: {id: string; motivo: string}[] = [];
+        try {
+          for (const id of new Set<string>(body.ids)) {
+            try {
+              await atualizarNegocio("sc", id, (sc, contexto) => {
+                if (!sc || sc.apagadoEm) throw new ErroRede("Solicitação indisponível.");
+                if (mesDaSolicitacao(sc) !== mes) throw new ErroRede("O pedido não pertence ao mês selecionado.");
+                if (sc.arquivadoAcompanhamento) return null;
+                if (!podeArquivarSC(sc, contexto.filter(r => r._col === "oc"), contexto.filter(r => r._col === "cot"))) {
+                  throw new ErroRede("O pedido ainda não foi recebido integralmente nem cancelado.");
+                }
+                const em = agora();
+                return { ...sc, arquivadoAcompanhamento: { mes, em, por }, atualizadoEm: em, atualizadoPor: por,
+                  historico: unirPorId(sc.historico, [{ id: idNovo(), em, por, o_que: "Arquivado no fechamento de " + mes }]) };
+              });
+              arquivados.push(id);
+            } catch (e) {
+              if (!(e instanceof ErroRede)) throw e;
+              recusados.push({ id, motivo: e.message });
+            }
+          }
+        } finally {
+          if (arquivados.length) await marcarMudanca("sc");
+        }
+        return json({ ok: true, arquivados, recusados });
+      }
+      case "restaurarAcompanhamento": {
+        if (!idValidoAcompanhamento(body.id)) throw new ErroRede("Informe a solicitação.");
+        await atualizarNegocio("sc", body.id, sc => {
+          if (!sc || sc.apagadoEm) throw new ErroRede("Solicitação indisponível.");
+          if (!sc.arquivadoAcompanhamento) return null;
+          const em = agora();
+          const novo = { ...sc, atualizadoEm: em, atualizadoPor: por,
+            historico: unirPorId(sc.historico, [{ id: idNovo(), em, por, o_que: "Retornou dos arquivados para o acompanhamento" }]) };
+          delete novo.arquivadoAcompanhamento;
+          return novo;
+        });
+        await marcarMudanca("sc");
+        return json({ ok: true, id: body.id });
+      }
+      case "alterarStatusAcompanhamento": {
+        if (!idValidoAcompanhamento(body.id)) throw new ErroRede("Informe a solicitação.");
+        const valido = (v: unknown) => v === null || !!situacaoDoStatusPlanilha(v);
+        if (!valido(body.status) || !valido(body.statusAnterior)) throw new ErroRede("Informe os status atual e anterior da conferência.");
+        await atualizarNegocio("sc", body.id, (sc, contexto) => {
+          if (!sc || sc.apagadoEm) throw new ErroRede("Solicitação indisponível.");
+          if (sc.arquivadoAcompanhamento) throw new ErroRede("Restaure o pedido para conferir seu status.");
+          const ordens = contexto.filter(r => r._col === "oc"), cotacoes = contexto.filter(r => r._col === "cot");
+          const base = baseConferenciaSC(sc, ordens, cotacoes);
+          const vigente = sc.conferenciaAcompanhamento?.base === base;
+          const anterior = vigente ? sc.conferenciaAcompanhamento.status : null;
+          const limparExpirada = !vigente && sc.conferenciaAcompanhamento && body.status === null;
+          if (anterior === body.status && !limparExpirada) return null;
+          if (anterior !== body.statusAnterior) throw new ErroRede("O status mudou em outro aparelho. Atualize para conferir.");
+          if (body.status !== null) {
+            const motivo = impedimentoStatusSC(sc, body.status, ordens, cotacoes);
+            if (motivo) throw new ErroRede(motivo);
+          }
+          const em = agora();
+          const rotulo = body.status === null ? "automático" : body.status || "em branco";
+          const novo = { ...sc, atualizadoEm: em, atualizadoPor: por, historico: unirPorId(sc.historico,
+            [{id:idNovo(), em, por, o_que:"Status do acompanhamento alterado para " + rotulo}]) };
+          if (body.status === null) delete novo.conferenciaAcompanhamento;
+          else novo.conferenciaAcompanhamento = { status: body.status, por, em, base };
+          return novo;
+        });
+        await marcarMudanca("sc");
+        return json({ ok:true, id:body.id });
+      }
+
       case "buscarOS": {
         const numero = String(body.numero ?? "").replace(/\D/g, "");
         if (!numero) return json({ error: "Informe o número da O.S." }, 400);
@@ -784,6 +907,7 @@ Deno.serve(async (req) => {
         let solicitacoesAfetadas: string[] = [];
         const atualizar = ["oc", "cot"].includes(colecao) ? atualizarNegocio : atualizarRegistro;
         await atualizar(colecao, id, (atual, contexto: any[] = []) => {
+          if (colecao === "sc" && atual?.origem === "planilha de compras") throw new ErroRede("Use Arquivados para retirar o pedido histórico da tela.");
           if (colecao === "oc" && atual?.recebimentos?.length) throw new ErroRede("Esta ordem já recebeu materiais. Use Encerrar com falta para preservar o recebido.");
           solicitacoesAfetadas = solicitacoesVinculadas(colecao, atual, contexto);
           return atual ? ({ ...atual, apagadoEm: agora(), apagadoPor: por }) : null;

@@ -57,11 +57,31 @@ function atualizarContadoresSC() {
   for (const c of campos) c.textContent = textoContadorSC(c.dataset.diaContador, hoje, c.dataset.tipoContador);
   timerContadorSC = setTimeout(atualizarContadoresSC, 60000);
 }
-function renderDetalhesCompraSC(container, sc) {
+function resumoPlanilhaCompraSC(sc, linha) {
+  const fonte = sc.planilhaCompras;
+  if (!fonte) return '';
+  const conferida = sc.conferenciaAcompanhamento;
+  const registrada = dataAcompanhamento(conferida?.em);
+  const arquivo = sc.arquivadoAcompanhamento;
+  const dia = dataEntregaLocal(sc.criadoEm);
+  const emAberto = !arquivo && linha && !['RECEBIDO','CANCELADO'].includes(linha.status) && sc.situacao !== 'recusada';
+  const contador = emAberto && dia ? '<span data-dia-contador="'+esc(dia)+'" data-tipo-contador="idade"></span>' : '';
+  return '<section class="acomp-importacao"><h3>Pedido da planilha</h3><p class="acomp-material-original">' + esc(fonte.materialTexto ?? '') +
+    '</p><p>Status original · '+esc(fonte.status || 'Em branco')+'</p>'+(contador ? '<p>'+contador+'</p>' : '')+
+    (conferida ? '<p>Última conferência · '+esc(conferida.status || 'Em branco')+(registrada ? ' · '+esc(registrada) : '')+(conferida.por ? ' · '+esc(conferida.por) : '')+'</p>' : '')+
+    (arquivo ? '<p>Arquivado em '+esc(dataAcompanhamento(arquivo.em))+'</p>' : '')+
+    (linha?.movimentada ? '<p>Situação nas ordens do Compras · '+esc(linha.automatico || 'Sem status')+'</p>' : '')+'</section>';
+}
+
+function renderDetalhesCompraSC(container, sc, linha) {
   const ordens = lista('oc');
   const criacaoLocal = sc.historico?.find(e => e.o_que === 'Solicitação criada no painel');
   const dia = dataEntregaLocal(criacaoLocal?.em) || dataEntregaLocal(sc.criadoEm);
   const encerrada = ['cancelada','recusada','atendida'].includes(sc.situacao);
+  const historico = sc.origem === 'planilha de compras';
+  const saldoHistorico = historico || (sc.planilhaCompras && ['COMPRADO','PARCIALMENTE RECEBIDO','RECEBIDO','CANCELADO'].includes(
+    String(sc.conferenciaAcompanhamento?.status ?? sc.planilhaCompras.status ?? '').trim().toUpperCase()
+  ));
   const podeComprar = podeVer('compras');
   const diaTexto = data => dataFreteValida(data) ? fmt.data(data) : 'Não informada';
   const transportadora = (id, nome) => nome || (id && achar('transp', id)?.nome) || 'Não informada';
@@ -69,6 +89,7 @@ function renderDetalhesCompraSC(container, sc) {
   const estat = (nome, valor) => '<div><dt>'+nome+'</dt><dd>'+esc(valor)+'</dd></div>';
   const linhas = (sc.itens || []).map(item => {
     const etapas = historicoItemSC(sc,item,ordens);
+    if (saldoHistorico && !etapas.length) return '';
     const total = campo => etapas.reduce((n,m) => n+m[campo],0);
     const comprado = total('comprado'), recebido = total('recebido'), reservado = total('reservado');
     const solicitado = Number(item.qtd) || 0, falta = Math.max(0,solicitado-comprado);
@@ -90,14 +111,19 @@ function renderDetalhesCompraSC(container, sc) {
       const relogioLote = pendente && emissao ? ' · '+contador(o.dataEmissao,'ordem') :
         duracaoLote != null && duracaoLote >= 0 ? ' · Entregue em '+diasTextoCompra(duracaoLote) : '';
       const prazo = dataFreteValida(o.entregaPrevista) ? ' · Prevista para '+esc(diaTexto(o.entregaPrevista))+prazoCombinado+(pendente && o.situacao !== 'rascunho' ? ' · '+contador(o.entregaPrevista,'prazo') : '') : ' · Sem previsão de entrega';
-      const podeReceber = SIT_ESPERANDO.includes(o.situacao) && pendente && m.linha.id != null && podeVer('recebimento');
+      const podeReceber = !sc.arquivadoAcompanhamento && SIT_ESPERANDO.includes(o.situacao) && pendente && m.linha.id != null && podeVer('recebimento');
       return '<section class="acomp-lote"><strong>'+(podeComprar?'<a href="'+esc(rota)+'">'+codigo+'</a>':codigo)+'</strong> · '+esc(estado)+' · '+esc(q(m.qtd))+'<div>Data da ordem: '+esc(diaTexto(o.dataEmissao))+relogioLote+' · Transportadora prevista: '+esc(transportadora(o.transportadoraId))+prazo+'</div>'+(o.prazoEntrega?'<div>Prazo informado: '+esc(o.prazoEntrega)+'</div>':'')+(entregas?'<ul>'+entregas+'</ul>':'')+(podeReceber?'<button type="button" class="btn pequeno" data-acomp-oc="'+esc(o.id)+'" data-acomp-receber="'+esc(m.linha.id)+'">Registrar recebimento deste item</button>':'')+'</section>';
     }).join('');
     const disponivel = Math.max(0,falta-reservado);
-    const comprar = podeComprar && !encerrada && item.id != null && disponivel>0.001 ? '<a class="btn pequeno" href="#/compras/nova/'+encodeURIComponent(sc.id)+'/'+encodeURIComponent(item.id)+'">Comprar item · até '+esc(q(disponivel))+'</a>' : '';
-    return '<article class="acomp-item"><div class="acomp-item-topo"><h3>'+esc(item.descricao || 'Material sem descrição')+'</h3><span>'+idade+'</span></div><dl>'+estat('Solicitado',q(solicitado))+estat('Comprado',q(comprado))+estat('A comprar',q(falta))+estat('Recebido',q(recebido))+estat('Comprado a receber',q(Math.max(0,comprado-recebido)))+'</dl>'+(reservado?'<p>'+esc(q(reservado))+' em ordem aguardando confirmação.</p>':'')+lotes+comprar+'</article>';
+    const comprar = podeComprar && !saldoHistorico && !sc.arquivadoAcompanhamento && !encerrada && item.id != null && disponivel>0.001 ? '<a class="btn pequeno" href="#/compras/nova/'+encodeURIComponent(sc.id)+'/'+encodeURIComponent(item.id)+'">Comprar item · até '+esc(q(disponivel))+'</a>' : '';
+    const saldos = saldoHistorico
+      ? estat('Comprado em ordens do sistema',q(comprado))+estat('Recebido nessas ordens',q(recebido))+estat('A receber nessas ordens',q(Math.max(0,comprado-recebido)))
+      : estat('Solicitado',q(solicitado))+estat('Comprado',q(comprado))+estat('A comprar',q(falta))+estat('Recebido',q(recebido))+estat('Comprado a receber',q(Math.max(0,comprado-recebido)));
+    return '<article class="acomp-item"><div class="acomp-item-topo"><h3>'+esc(item.descricao || 'Material sem descrição')+'</h3><span>'+
+      (saldoHistorico && !fim ? '' : idade)+'</span></div><dl>'+saldos+'</dl>'+(reservado?'<p>'+esc(q(reservado))+' em ordem aguardando confirmação.</p>':'')+lotes+comprar+'</article>';
   });
-  container.innerHTML = '<div class="acomp-detalhes-itens"><p><strong>Pedido em '+esc(diaTexto(dia))+'</strong></p>'+ (linhas.join('') || '<p>Sem itens registrados.</p>') +'</div>';
+  container.innerHTML = '<div class="acomp-detalhes-itens"><p><strong>Pedido em '+esc(diaTexto(dia))+'</strong></p>'+
+    resumoPlanilhaCompraSC(sc,linha)+(linhas.join('') || (sc.planilhaCompras ? '' : '<p>Sem itens registrados.</p>'))+'</div>';
   for (const b of container.querySelectorAll('[data-acomp-receber]')) b.onclick = () => {
     const ordem = achar('oc',b.dataset.acompOc);
     if (ordem && SIT_ESPERANDO.includes(ordem.situacao) && podeVer('recebimento')) telaReceberOC(ordem,b.dataset.acompReceber);

@@ -128,7 +128,7 @@ document.addEventListener('click', e=>{
 const MENU = [
   { grupo: 'Compras' },
   { rota: 'painel', icone: '◧', texto: 'Painel' },
-  { rota: 'solicitacoes', icone: '📋', texto: 'Solicitações', bolha: () => lista('sc').filter((s) => s.situacao === 'nova').length },
+  { rota: 'solicitacoes', icone: '📋', texto: 'Solicitações', bolha: () => lista('sc').filter((s) => solicitacaoOperacional(s) && s.situacao === 'nova').length },
   { rota: 'acompanhamento', icone: '▤', texto: 'Acompanhamento' },
   { rota: 'cotacoes', icone: '💵', texto: 'Cotações', bolha: () => lista('cot').filter((c) => c.situacao === 'aberta').length },
   { rota: 'compras', icone: '🧾', texto: 'Ordens de compra', bolha: () => lista('oc').filter((o) => ['emitida', ...SIT_ESPERANDO].includes(o.situacao)).length },
@@ -487,7 +487,7 @@ function telaEntrar() {
 
 /* ── Painel inicial ────────────────────────────────────────────────────────── */
 TELAS.painel = function (el) {
-  const scs = lista('sc');
+  const scs = lista('sc').filter(solicitacaoOperacional);
   const ocs = lista('oc');
   const cots = lista('cot');
 
@@ -554,7 +554,7 @@ TELAS.painel = function (el) {
         indicador('Material ainda a receber · todos os meses', aChegar==null?'Preço incompleto':fmt.brl(aChegar),
           emRota.length + ' ordem(ns) · sem rateio de frete e encargos' + (atrasadas.length ? ' · ' + atrasadas.length + ' atrasada(s)' : semPrevisao.length ? ' · ' + semPrevisao.length + ' sem previsão' : ' com previsão'),
           atrasadas.length ? 'alerta' : '', 'recebimento') +
-        indicador('Aguardando aprovação', String(lista('sc').filter((x) => x.situacao === 'nova').length),
+        indicador('Aguardando aprovação', String(novas.length),
           'esperando aprovação', '', 'solicitacoes') +
       '</div>'
       : '<div class="grade g3 compacto" style="margin-bottom:16px">' +
@@ -562,7 +562,7 @@ TELAS.painel = function (el) {
         indicador('A caminho', String(emRota.length),
           atrasadas.length ? atrasadas.length + ' atrasada(s)' : semPrevisao.length ? semPrevisao.length + ' sem previsão' : 'com previsão',
           atrasadas.length ? 'alerta' : '', 'recebimento') +
-        indicador('Aguardando aprovação', String(lista('sc').filter((x) => x.situacao === 'nova').length), 'esperando aprovação', '', 'solicitacoes') +
+        indicador('Aguardando aprovação', String(novas.length), 'esperando aprovação', '', 'solicitacoes') +
       '</div>') +
 
     htmlInteligenciaCompras() +

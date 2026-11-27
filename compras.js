@@ -304,12 +304,15 @@ function totaisOC(oc) {
 /* ══════════════════════════════════════════════════════════════════════════
    SOLICITAÇÕES
    ══════════════════════════════════════════════════════════════════════════ */
-function solicitacaoPendente(s){return !['atendida','recusada','cancelada'].includes(s.situacao);}
+function solicitacaoOperacional(s) {
+  return s.origem !== 'planilha de compras';
+}
+function solicitacaoPendente(s){return solicitacaoOperacional(s) && !['atendida','recusada','cancelada'].includes(s.situacao);}
 function acaoSolicitacao(s){return {nova:'Conferir e aprovar',aprovada:'Iniciar cotação ou compra',em_cotacao:'Acompanhar propostas',em_compra:'Acompanhar recebimento',atendida:'Consultar histórico',recusada:'Consultar motivo'}[s.situacao]||'Conferir solicitação';}
 function prioridadeSolicitacao(s){if(!solicitacaoPendente(s))return 9;if(s.urgencia==='critica')return 0;if(diasAte(s.necessidadeEm)!=null&&diasAte(s.necessidadeEm)<0)return 1;if(s.urgencia==='urgente')return 2;return 3;}
 TELAS.solicitacoes = function (el, args) {
   if(args[0])return telaSolicitacao(el,args[0]);
-  const todas=lista('sc'),filtro=S.filtroSC||{situacao:'',obra:'',busca:'',recorte:'pendentes'};S.filtroSC=filtro;if(!filtro.recorte)filtro.recorte='pendentes';
+  const todas=lista('sc').filter(solicitacaoOperacional),filtro=S.filtroSC||{situacao:'',obra:'',busca:'',recorte:'pendentes'};S.filtroSC=filtro;if(!filtro.recorte)filtro.recorte='pendentes';
   const periodo=todas.filter(s=>noPeriodo(s)),pendentes=todas.filter(solicitacaoPendente),base=filtro.recorte==='pendentes'?pendentes:filtro.recorte==='todas'?todas:periodo;
   cabecalho('Solicitações de compra',pendentes.length+' pendentes · '+periodo.length+' em '+rotuloPeriodo(),seletorPeriodo()+'<button class="btn" data-acao="linkObra">🔗 Link da empresa</button><button class="btn primario" id="scNova">+ Nova solicitação</button>');
   el.innerHTML='<nav class="cot-etapas" aria-label="Período das solicitações">'+[['pendentes','Pendentes · todos os meses',pendentes.length],['periodo',rotuloPeriodo(),periodo.length],['todas','Histórico completo',todas.length]].map(([v,t,n])=>'<button class="cot-chip" data-recorte-sc="'+v+'" aria-pressed="'+(filtro.recorte===v)+'"><span>'+esc(t)+'</span><b>'+n+'</b></button>').join('')+'</nav><div class="filtros sc-filtros">'+campo('Material, pessoa ou número','<input type="search" id="fBusca" placeholder="Ex.: ACM, nome ou SC-0020" value="'+esc(filtro.busca)+'">')+campo('Situação','<select id="fSit"><option value="">Todas as situações</option>'+['nova','aprovada','em_cotacao','em_compra','atendida','recusada'].map(v=>'<option value="'+v+'"'+(filtro.situacao===v?' selected':'')+'>'+esc(SITUACOES[v].txt)+'</option>').join('')+'</select>')+campo('Destino','<select id="fObra"><option value="">Todos os destinos</option>'+obras().map(o=>'<option value="'+esc(o.id)+'"'+(filtro.obra===o.id?' selected':'')+'>'+esc(o.nome)+'</option>').join('')+'</select>')+'</div><p class="legenda" id="scConta" role="status"></p><section class="cartao" id="scLista"></section>';
@@ -554,6 +557,13 @@ function telaSolicitacao(el, id) {
   const s = achar('sc', id);
   if (!s) { el.innerHTML = vazio('🤔', 'Solicitação não encontrada'); cabecalho('Solicitação', ''); return; }
 
+  if (!solicitacaoOperacional(s)) {
+    S.acompanhamentoAberto ||= new Set();
+    S.acompanhamentoAberto.add(String(s.id));
+    S.filtroAcompanhamento = { busca: s.codigo || '', setor: '', status: '', recentes: false, mes: '', area: s.arquivadoAcompanhamento ? 'arquivados' : 'ativos' };
+    irPara('acompanhamento');
+    return;
+  }
   const podeAprovar = s.situacao === 'nova';
   const saldoCompra = itensPendentesSC(s);
   const compraParcial = saldoCompra.length > 0 && saldoScPorItem(s).some(x => x.comprado > 0);
@@ -744,6 +754,7 @@ function saldoScPorItem(sc, ordens = lista('oc').filter(o => !o.apagadoEm && o.s
   });
 }
 function itensPendentesSC(sc) {
+  if (!solicitacaoOperacional(sc)) return [];
   return saldoScPorItem(sc).filter(s => s.faltaComprar > 0.001).map(s => ({ ...s.item, qtd: s.faltaComprar, origemScId: sc.id, origemScItemId: s.item.id }));
 }
 
@@ -753,7 +764,7 @@ function itensPendentesSC(sc) {
    deixava em "Em compra" sem nenhuma compra. */
 function recalcularSC(scId, motivo) {
   const sc = achar('sc', scId);
-  if (!sc || sc.apagadoEm || ['recusada', 'cancelada'].includes(sc.situacao)) return;
+  if (!sc || !solicitacaoOperacional(sc) || sc.apagadoEm || ['recusada', 'cancelada'].includes(sc.situacao)) return;
 
   const ocs = lista('oc').filter(o => !o.apagadoEm && o.situacao !== 'cancelada' && ordemDaSolicitacao(sc,o));
   // 'aprovada' entra na lista dos que NÃO seguram: a cotação aprovada já virou

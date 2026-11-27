@@ -100,15 +100,88 @@ export function saldoSolicitacao(sc: any, ordens: any[]) {
   });
 }
 
+const situacoesPlanilha = new Map([
+  ["", "nova"], ["ORÇANDO", "em_cotacao"], ["COMPRADO", "em_compra"],
+  ["PARCIALMENTE RECEBIDO", "em_compra"], ["RECEBIDO", "atendida"], ["CANCELADO", "cancelada"]
+]);
+
+export function situacaoDoStatusPlanilha(status: unknown): string | undefined {
+  return typeof status === "string" ? situacoesPlanilha.get(status) : undefined;
+}
+
+function statusImportado(sc: any): string | undefined {
+  return sc.planilhaCompras?.status;
+}
+
+function cotacaoAbertaDaSC(sc: any, cotacoes: any[]): boolean {
+  return cotacoes.some(c => c && !c.apagadoEm && !["cancelada", "recusada", "aprovada"].includes(c.situacao) &&
+    ((sc.cotIds || []).includes(c.id) || (c.scIds || []).includes(sc.id) ||
+      (c.itens || []).some((i: any) => i.origemScId === sc.id)));
+}
+
+export function movimentoDaSC(sc: any, ordens: any[], cotacoes: any[]): boolean {
+  return ordens.some(o => o && !o.apagadoEm && o.situacao !== "cancelada" && ordemDaSolicitacao(sc,o))
+    || cotacaoAbertaDaSC(sc, cotacoes);
+}
+
+// O escritório pode conferir a coluna do acompanhamento. A base registra só
+// fases e quantidades; valores de fornecedor nunca fazem parte da conferência.
+export function baseConferenciaSC(sc: any, ordens: any[], cotacoes: any[]): string {
+  const ativas = ordens.filter(o => !o.apagadoEm && o.situacao !== "cancelada" && ordemDaSolicitacao(sc, o));
+  const itens = (sc.itens || []).map((item: any) => {
+    const movimentos: string[] = [];
+    for (const o of ativas) for (const i of o.itens || []) {
+      if (vinculaItemOC(sc, item, o, i)) {
+        movimentos.push(JSON.stringify([o.situacao, i.unid, i.qtd, totalRecebido(o, i.id)]));
+      }
+    }
+    return JSON.stringify([item.id, item.unid, item.qtd, movimentos.sort()]);
+  }).sort();
+  const bloqueio = sc.origem !== "planilha de compras" && ["recusada", "cancelada"].includes(sc.situacao) ? sc.situacao : "";
+  return JSON.stringify([bloqueio, cotacaoAbertaDaSC(sc, cotacoes), itens]);
+}
+
+export function impedimentoStatusSC(sc: any, status: string, ordens: any[], cotacoes: any[]): string {
+  if (sc.origem !== "planilha de compras") {
+    if (sc.situacao === "recusada") return "Esta solicitação foi recusada.";
+    if (sc.situacao === "cancelada") return status === "CANCELADO" ? "" : "Esta solicitação foi cancelada no sistema.";
+  }
+  const ordensAtivas = ordens.filter(o => !o.apagadoEm && o.situacao !== "cancelada" && ordemDaSolicitacao(sc, o));
+  const terminal = status === "RECEBIDO" || status === "CANCELADO";
+  if (ordensAtivas.length) {
+    const saldos = saldoSolicitacao(sc, ordensAtivas);
+    if (saldos.length && saldos.every((i: any) => i.pedido > 0 && i.recebido > 0 && i.saldo <= 0.001)) {
+      return status === "RECEBIDO" ? "" : "O sistema já registrou o recebimento integral deste pedido.";
+    }
+    if (terminal) return "Há uma ordem de compra com saldo pendente. Confira os recebimentos.";
+  }
+  if (terminal && cotacaoAbertaDaSC(sc, cotacoes)) return "Há uma cotação aberta para este pedido.";
+  return "";
+}
+
+export function podeArquivarSC(sc: any, ordens: any[], cotacoes: any[]): boolean {
+  if (sc.apagadoEm || sc.situacao === "recusada") return false;
+  const manual = sc.conferenciaAcompanhamento;
+  if (manual && manual.base === baseConferenciaSC(sc, ordens, cotacoes)) {
+    return ["RECEBIDO", "CANCELADO"].includes(manual.status) && !impedimentoStatusSC(sc,manual.status,ordens,cotacoes);
+  }
+  if (sc.origem !== "planilha de compras" && sc.situacao === "cancelada") return true;
+  if (movimentoDaSC(sc, ordens, cotacoes)) {
+    const saldos = saldoSolicitacao(sc, ordens);
+    return saldos.length > 0 && saldos.every((s: any) => s.pedido > 0 && s.recebido > 0 && s.saldo <= 0.001);
+  }
+  return ["RECEBIDO", "CANCELADO"].includes(statusImportado(sc) ?? "");
+}
+
 export function situacaoSolicitacao(sc: any, ordens: any[], cotacoes: any[]): string {
   if (sc.apagadoEm || ["recusada", "cancelada"].includes(sc.situacao)) return sc.situacao;
   const ocs = ordens.filter(o => o && !o.apagadoEm && o.situacao !== "cancelada" && ordemDaSolicitacao(sc,o));
   if (ocs.length) {
     const saldos = saldoSolicitacao(sc, ocs);
-    return saldos.length && saldos.every((s: any) => s.saldo <= 0.001) ? "atendida" : "em_compra";
+    return saldos.length && saldos.every((s: any) => s.pedido > 0 && s.recebido > 0 && s.saldo <= 0.001) ? "atendida" : "em_compra";
   }
-  if (cotacoes.some(c => c && !c.apagadoEm && !["cancelada", "recusada", "aprovada"].includes(c.situacao) &&
-      ((sc.cotIds || []).includes(c.id) || (c.scIds || []).includes(sc.id)))) return "em_cotacao";
+  if (cotacaoAbertaDaSC(sc, cotacoes)) return "em_cotacao";
+  if (sc.origem === "planilha de compras") return situacaoDoStatusPlanilha(statusImportado(sc)) ?? sc.situacao;
   return sc.aprovadaEm || ["aprovada", "em_cotacao", "em_compra", "atendida"].includes(sc.situacao) ? "aprovada" : "nova";
 }
 
@@ -123,6 +196,19 @@ export function comprometidoItem(o: any, i: any): number {
 // diferentes disputam o mesmo saldo, e não apenas a mesma linha do banco.
 export function validarCompromissos(col: string, novo: any, antigo: any, contexto: any[]) {
   if (!['sc', 'oc', 'cot'].includes(col)) return;
+  if ((col === 'oc' || col === 'cot') && !novo.apagadoEm && novo.situacao !== 'cancelada') {
+    const origens = (r: any) => new Set([...(r?.scIds || []), ...(r?.itens || []).map((i: any) => i.origemScId)].filter(Boolean));
+    const anteriores = origens(antigo);
+    const historicas = new Set(contexto.filter(r => r._col === 'sc' && r.origem === 'planilha de compras').map(r => r.id));
+    for (const id of origens(novo)) {
+      exigir(!historicas.has(id) || anteriores.has(id), 'A solicitação importada é histórica. Confira o status em Acompanhamento.');
+    }
+    for (const linha of novo.itens || []) {
+      if (!historicas.has(linha.origemScId)) continue;
+      const anterior = antigo?.itens?.find((i: any) => i.id === linha.id && i.origemScId === linha.origemScId && i.origemScItemId === linha.origemScItemId);
+      exigir(anterior && linha.qtd <= anterior.qtd, 'Uma nova compra precisa de uma solicitação operacional.');
+    }
+  }
   const antes = contexto;
   const depois = contexto.filter(r => !(r._col === col && r.id === novo.id)).concat([{ ...novo, _col: col }]);
   const ordens = (lista: any[]) => lista.filter(r => r._col === 'oc');

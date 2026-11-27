@@ -1,7 +1,7 @@
 .acomp-conteudo { min-width: 0; }
 .acomp-filtros { display: flex; flex-wrap: wrap; align-items: flex-end; gap: .8rem; }
 .acomp-filtros label { display: grid; gap: .3rem; flex: 1 1 11rem; font-weight: 600; }
-.acomp-filtros label:first-child { flex-grow: 2; }
+.acomp-filtros label:has(#acomp-busca) { flex-grow: 2; }
 .acomp-filtros :is(select, input) { width: 100%; min-height: 44px; }
 .acomp-rolagem { max-width: 100%; max-height: 70vh; overflow: auto; border: 1px solid #dadce0; border-radius: 6px; background: white; }
 .acomp-tabela { border-collapse: separate; border-spacing: 0; width: 100%; min-width: 930px; table-layout: fixed; color: #434343; font: 14px/1.45 Roboto, Arial, sans-serif; }
@@ -27,5 +27,24 @@
 .acomp-expandir span { display: inline-block; font-size: 20px; }
 .acomp-expandir[aria-expanded="true"] span { transform: rotate(90deg); }
 .acomp-filtros :focus-visible, .acomp-rolagem:focus-visible, .acomp-tabela :focus-visible { outline: 3px solid #b688dc; outline-offset: 2px; }
-@media (max-width: 650px) { .acomp-tabela { min-width: 915px; } .acomp-filtros label { flex-basis: 8rem; } .acomp-filtros label:first-child { flex-basis: 100%; } .acomp-expandir { min-width: 42px; min-height: 42px; } }
+@media (max-width: 650px) { .acomp-tabela { min-width: 915px; } .acomp-filtros label { flex-basis: 8rem; } .acomp-filtros label:has(#acomp-busca) { flex-basis: 100%; } .acomp-expandir { min-width: 42px; min-height: 42px; } }
 .acomp-aviso { display: block; color: #655970; font-size: .85em; }
+.acomp-abas { margin-bottom: 1rem; }
+.acomp-abas [aria-pressed="true"] { background: #523771; border-color: #523771; }
+.acomp-resumo { display: flex; gap: .7rem; justify-content: space-between; align-items: center; flex-wrap: wrap; margin: .65rem 0; }
+.acomp-resumo p { margin: 0; }
+.acomp-resumo [hidden] { display: none; }
+.acomp-restaurar { display: block; margin-top: .45rem; }
+.acomp-importacao p { margin: .35rem 0; }
+.acomp-importacao .acomp-material-original { white-space: pre-wrap; overflow-wrap: anywhere; }
+.acomp-status { display: inline-flex; gap: .35em; align-items: center; text-align: left; width: fit-content; max-width: 100%; padding: .3rem .6rem; border: 1px solid transparent; border-radius: 1rem; font-family: inherit; font-size: .77rem; line-height: 1.3; font-weight: 650; }
+button.acomp-status { cursor:pointer; }
+button.acomp-status:hover { border-color:currentColor; }
+.acomp-status-orcando { color: #6b4000; background: #fff0bf; }
+.acomp-status-comprado { color: #124475; background: #dcecff; }
+.acomp-status-parcial { color: #552979; background: #f0e4fb; }
+.acomp-status-recebido { color: #14532b; background: #dff3e4; }
+.acomp-status-cancelado { color: #7e3538; background: #f6e5e6; }
+.acomp-status-vazio { color: #454955; background: #eceef2; }
+.acomp-selecao-status { display:grid; gap:.35rem; font-weight:600; }
+@media (max-width:650px) { button.acomp-status { min-height:42px; } }

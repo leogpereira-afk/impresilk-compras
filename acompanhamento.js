@@ -32,7 +32,7 @@ function movimentosAcompanhamento() {
   }
   const emCotacao = new Set(), cotacoesAbertas = new Set();
   for (const cotacao of lista('cot')) {
-    if (cotacao.situacao !== 'aberta') continue;
+    if (['cancelada','recusada','aprovada'].includes(cotacao.situacao)) continue;
     cotacoesAbertas.add(String(cotacao.id));
     for (const id of [...(cotacao.scIds || []), ...(cotacao.itens || []).map(item => item.origemScId)]) {
       if (id) emCotacao.add(String(id));
@@ -41,14 +41,22 @@ function movimentosAcompanhamento() {
   return { ordensPorSolicitacao, ordensPorId, emCotacao, cotacoesAbertas };
 }
 
-function situacaoAcompanhamento(sc, movimentos) {
-  if (sc.situacao === 'cancelada') return { status: 'CANCELADO' };
-  if (sc.situacao === 'recusada') return { status: '', aviso: 'Solicitação recusada' };
+function contextoPedidoAcompanhamento(sc, movimentos) {
   const ordens = new Set(movimentos.ordensPorSolicitacao.get(String(sc.id)));
   for (const id of sc.ocIds || []) {
     const ordem = movimentos.ordensPorId.get(String(id));
     if (ordem) ordens.add(ordem);
   }
+  const emCotacao = movimentos.emCotacao.has(String(sc.id)) || (sc.cotIds || []).some(id => movimentos.cotacoesAbertas.has(String(id))) ||
+    (S.perfil === 'obra' && !sc.planilhaCompras && ['em_cotacao','cotacao'].includes(sc.situacao));
+  const vinculadas = [...ordens].filter(o => ordemDaSolicitacao(sc,o));
+  return {ordens:vinculadas, emCotacao, movimentada:emCotacao || vinculadas.length > 0};
+}
+
+function situacaoAcompanhamento(sc, contexto) {
+  if (sc.situacao === 'cancelada') return { status: 'CANCELADO' };
+  if (sc.situacao === 'recusada') return { status: '', aviso: 'Solicitação recusada' };
+  const ordens = contexto.ordens;
   const saldos = (sc.itens || []).map(item => {
     const pedido = Math.max(0, Number(item.qtd) || 0);
     const totais = historicoItemSC(sc, item, ordens).reduce((soma, movimento) => ({
@@ -63,21 +71,30 @@ function situacaoAcompanhamento(sc, movimentos) {
   const aviso = !comprouTudo && saldos.some(linha => linha.comprado > 0) ? 'Compra parcial · ver itens' : '';
   if (saldos.some(linha => linha.recebido > 0)) return { status: 'PARCIALMENTE RECEBIDO', aviso };
   if (comprouTudo) return { status: 'COMPRADO' };
-  if (movimentos.emCotacao.has(String(sc.id)) || (sc.cotIds || []).some(id => movimentos.cotacoesAbertas.has(String(id)))) return { status: 'ORÇANDO', aviso };
-  // O perfil de produção lê o estado da solicitação, mas não recebe as cotações no snapshot.
-  if (S.perfil === 'obra' && ['em_cotacao', 'cotacao'].includes(sc.situacao)) return { status: 'ORÇANDO', aviso };
+  if (contexto.emCotacao) return { status: 'ORÇANDO', aviso };
   return { status: '', aviso };
 }
 
 function linhasAcompanhamento() {
   const movimentos = movimentosAcompanhamento();
   return lista('sc').map(sc => {
-    const materiais = (sc.itens || []).map(descritivoAcompanhamento);
-    const numero = String(sc.os?.numero ?? '');
-    const pessoa = typeof sc.solicitante === 'string' ? sc.solicitante : sc.solicitante?.nome || '';
+    const fonte = sc.planilhaCompras;
+    const materiais = fonte ? [String(fonte.materialTexto ?? '')] : (sc.itens || []).map(descritivoAcompanhamento);
+    const numero = String(fonte?.osTexto ?? sc.os?.numero ?? '');
+    const pessoa = fonte?.solicitanteTexto ?? (typeof sc.solicitante === 'string' ? sc.solicitante : sc.solicitante?.nome || '');
+    const contexto = contextoPedidoAcompanhamento(sc,movimentos);
+    const atual = situacaoAcompanhamento(sc, contexto);
+    const usarFonte = fonte && !contexto.movimentada && (sc.origem === 'planilha de compras' || !['recusada','cancelada'].includes(sc.situacao));
+    const automatico = usarFonte ? String(fonte.status ?? '') : atual.status;
+    const conferencia = sc.conferenciaAcompanhamento;
+    const status = conferencia?.status ?? automatico;
     return {
-      sc, data: dataAcompanhamento(sc.criadoEm), numero, pessoa, materiais,
-      setor: sc.setor || '', ...situacaoAcompanhamento(sc, movimentos),
+      sc, automatico, movimentada:contexto.movimentada, data: fonte?.carimboTexto ?? dataAcompanhamento(sc.criadoEm), numero, pessoa, materiais,
+      mes: dataEntregaLocal(sc.criadoEm).slice(0,7), arquivada: !!sc.arquivadoAcompanhamento,
+      setor: fonte?.setorTexto ?? sc.setor ?? '', status, aviso: usarFonte ? '' : atual.aviso,
+      finalizada: ['RECEBIDO','CANCELADO'].includes(status) && (
+        (!contexto.movimentada && sc.situacao !== 'recusada') || ['RECEBIDO','CANCELADO'].includes(automatico)
+      ),
       busca: chaveNome([sc.codigo, numero, pessoa, sc.solicitante?.idPessoa, ...materiais].filter(Boolean).join(' '))
     };
   });
@@ -87,16 +104,83 @@ function opcoesFiltroAcompanhamento(todas, selecionada) {
   return todas.map(([valor, nome]) => '<option value="' + esc(valor) + '"' + (selecionada === valor ? ' selected' : '') + '>' + esc(nome) + '</option>').join('');
 }
 
-function registroAcompanhamento(linha, indice, abertas) {
+const coresStatusAcompanhamento = new Map([
+  ['ORÇANDO','orcando'],['COMPRADO','comprado'],['PARCIALMENTE RECEBIDO','parcial'],
+  ['RECEBIDO','recebido'],['CANCELADO','cancelado']
+]);
+
+function seloStatusAcompanhamento(linha, editavel) {
+  const texto = linha.status || 'Sem status';
+  const classe = 'acomp-status acomp-status-' + (coresStatusAcompanhamento.get(linha.status) || 'vazio');
+  if (!editavel) return '<span class="'+classe+'">'+esc(texto)+'</span>';
+  return '<button type="button" class="'+classe+' acomp-editar-status" aria-label="Alterar status, '+esc(texto)+
+    '" title="Alterar status">'+esc(texto)+' <span aria-hidden="true">⌄</span></button>';
+}
+
+function opcoesStatusDoPedido(linha) {
+  const sc = linha.sc;
+  if (sc.situacao === 'recusada') return [];
+  if (sc.origem !== 'planilha de compras' && sc.situacao === 'cancelada') return ['CANCELADO'];
+  if (!linha.movimentada) return ['',...statusPlanilhaCompras];
+  if (linha.automatico === 'RECEBIDO') return ['RECEBIDO'];
+  return ['',...statusPlanilhaCompras.filter(s => !['RECEBIDO','CANCELADO'].includes(s))];
+}
+
+function editarStatusAcompanhamento(linha) {
+  const sc = linha.sc;
+  if (linha.arquivada || sc._pendente || !['direcao','escritorio'].includes(S.perfil)) return;
+  const fonte = sc.planilhaCompras;
+  const conferencia = sc.conferenciaAcompanhamento;
+  const opcoes = opcoesStatusDoPedido(linha).map(nome => [nome,nome || 'Sem status']);
+  let salvando = false;
+  async function salvarStatus(fundo, novo) {
+    if (salvando) return;
+    const erro = fundo.querySelector('[role=alert]');
+    erro.hidden = true;
+    salvando = true;
+    try {
+      if (novo !== null && ['RECEBIDO','CANCELADO'].includes(novo)) {
+        const pergunta = novo === 'RECEBIDO' ? 'Você conferiu o recebimento de todos os materiais deste pedido?' : 'Você conferiu o cancelamento deste pedido?';
+        if (!await confirmar(pergunta,{titulo:'Conferir status do pedido',ok:'Confirmar '+novo.toLowerCase()})) return;
+      }
+      if (!fundo.isConnected) return;
+      const r = await api('alterarStatusAcompanhamento',{id:sc.id,status:novo,statusAnterior:conferencia?.status ?? null});
+      if (!r?.ok) throw new Error('O servidor não confirmou a alteração.');
+      fecharEste(fundo);
+      await puxar();
+      if (typeof rotaAtual !== 'function' || rotaAtual().tela === 'acompanhamento') render();
+      toast(novo === null ? 'Status automático restaurado.' : 'Status salvo.','bom');
+    } catch (e) {
+      erro.hidden = false; erro.textContent = e.message || 'Falha ao atualizar o status do pedido.';
+      await puxar();
+    } finally { salvando = false; }
+  }
+  const acoes = [{texto:'Voltar',aoClicar:fecharEste}];
+  if (conferencia) acoes.push({texto:linha.movimentada || !fonte ? 'Voltar ao automático' : 'Voltar ao original',aoClicar:f => salvarStatus(f,null)});
+  if (opcoes.length) acoes.push({texto:'Salvar status',classe:'primario',aoClicar:f => salvarStatus(f,f.querySelector('select').value)});
+  abrirModal({titulo:'Alterar status do pedido',corpo:
+    '<p>'+esc(sc.codigo || linha.data)+(linha.numero ? ' · O.S. '+esc(linha.numero) : '')+'</p>'+
+    (opcoes.length ? '<label class="acomp-selecao-status">Status no acompanhamento<select>'+opcoesFiltroAcompanhamento(opcoes,linha.status)+'</select></label>' : '<p>Solicitação recusada.</p>')+
+    (fonte ? '<p>Status original da planilha · '+esc(fonte.status || 'Sem status')+'</p>' : '')+
+    (linha.movimentada || !fonte ? '<p>Status pelo fluxo de compras · '+esc(linha.automatico || 'Sem status')+'</p>' : '')+
+    (conferencia ? '<p>Última alteração · '+esc(dataAcompanhamento(conferencia.em))+' · '+esc(conferencia.por || '')+'</p>' : '')+
+    '<p class="legenda">Quantidades e saldos vêm das ordens e dos recebimentos registrados.</p>'+
+    '<p class="aviso ruim" role="alert" hidden></p>',acoes});
+}
+
+function registroAcompanhamento(linha, indice, abertas, podeArquivar) {
   const { sc, numero, pessoa, data, materiais, setor, status } = linha;
   const idDetalhes = 'acomp-itens-' + indice, aberto = abertas.has(String(sc.id));
   const descricao = sc.codigo || data || 'solicitação';
   const detalhe = '#/solicitacoes/' + encodeURIComponent(sc.id);
   return '<tbody class="acomp-pedido" data-indice="' + indice + '"><tr>' +
     '<td><div class="acomp-data"><button type="button" class="acomp-expandir" aria-controls="' + idDetalhes + '" aria-expanded="' + aberto + '" aria-label="Itens de ' + esc(descricao) + '" title="Ver itens da solicitação"><span aria-hidden="true">›</span></button>' +
-    '<a href="' + esc(detalhe) + '" aria-label="Abrir solicitação ' + esc(descricao) + '">' + esc(data || sc.codigo || 'Abrir solicitação') + '</a></div></td>' +
+    (sc.origem === 'planilha de compras' ? '<span>'+esc(data)+'</span>' :
+      '<a href="' + esc(detalhe) + '" aria-label="Abrir solicitação ' + esc(descricao) + '">' + esc(data || sc.codigo || 'Abrir solicitação') + '</a>') + '</div></td>' +
     '<td>' + esc(numero) + '</td><td>' + esc(pessoa) + '</td><td class="acomp-materiais">' + materiais.map(esc).join('\n') + '</td>' +
-    '<td>' + esc(setor) + '</td><td>' + esc(status) + (linha.aviso ? '<small class="acomp-aviso">' + esc(linha.aviso) + '</small>' : '') + '</td></tr>' +
+    '<td>' + esc(setor) + '</td><td>' + seloStatusAcompanhamento(linha, podeArquivar && !linha.arquivada && !sc._pendente) + (linha.aviso ? '<small class="acomp-aviso">' + esc(linha.aviso) + '</small>' : '') +
+    (sc.planilhaCompras && String(sc.planilhaCompras.status || '') !== status ? '<small class="acomp-aviso">Na planilha · '+esc(sc.planilhaCompras.status || 'Em branco')+'</small>' : '') +
+    (linha.arquivada && podeArquivar ? '<button type="button" class="btn pequeno acomp-restaurar">Restaurar</button>' : '') + '</td></tr>' +
     '<tr class="acomp-detalhes"' + (aberto ? '' : ' hidden') + '><td colspan="6"><div id="' + idDetalhes + '"></div></td></tr></tbody>';
 }
 
@@ -104,41 +188,128 @@ TELAS.acompanhamento = function (el) {
   const linhas = linhasAcompanhamento();
   const filtro = S.filtroAcompanhamento ||= { busca: '', setor: '', status: '', recentes: false };
   const abertas = S.acompanhamentoAberto ||= new Set();
+  const podeArquivar = ['direcao','escritorio'].includes(S.perfil);
+  const meses = [...new Set(linhas.map(l => l.mes).filter(Boolean))].sort().reverse();
+  if (!meses.includes(filtro.mes)) filtro.mes = '';
+  const formatoMes = new Intl.DateTimeFormat('pt-BR',{month:'long',year:'numeric',timeZone:'UTC'});
+  const nomeMes = mes => formatoMes.format(new Date(mes+'-15T12:00:00Z'));
+  const opcoesMes = [['','Todos os meses'],...meses.map(m => [m,nomeMes(m)])];
+  const historicos = linhas.filter(linha => linha.arquivada).length;
   const setores = [...new Set(linhas.map(linha => linha.setor).filter(Boolean))].sort((a,b) => a.localeCompare(b,'pt-BR'));
   if (filtro.setor && !setores.includes(filtro.setor)) filtro.setor = '';
   const opcoesSetor = [['','Todos os setores'], ...setores.map(nome => [nome,nome])];
-  const opcoesStatus = [['','Todos os status'], ...statusPlanilhaCompras.map(nome => [nome,nome]), ['__vazio','Sem status']];
+  const todosStatus = new Set([...statusPlanilhaCompras, ...linhas.map(l => l.status).filter(Boolean)]);
+  const opcoesStatus = [['','Todos os status'], ...[...todosStatus].map(nome => [nome,nome]), ['__vazio','Sem status']];
   cabecalho('Acompanhamento de compras', 'Solicitações por O.S.', '<button type="button" class="btn primario" id="acomp-nova">+ Nova solicitação</button>');
-  el.innerHTML = '<div class="acomp-conteudo"><div class="acomp-filtros">' +
+  el.innerHTML = '<div class="acomp-conteudo"><nav class="cot-etapas acomp-abas" aria-label="Situação no acompanhamento">' +
+    '<button type="button" class="cot-chip" data-arquivo="ativos">Ativos <b>'+(linhas.length-historicos)+'</b></button>'+
+    '<button type="button" class="cot-chip" data-arquivo="arquivados">Arquivados <b>'+historicos+'</b></button></nav><div class="acomp-filtros">' +
+    '<label>Mês do pedido<select id="acomp-mes">' + opcoesFiltroAcompanhamento(opcoesMes,filtro.mes) + '</select></label>' +
     '<label>Buscar O.S., solicitante ou material<input type="search" id="acomp-busca" value="' + esc(filtro.busca) + '"></label>' +
     '<label>Setor<select id="acomp-setor">' + opcoesFiltroAcompanhamento(opcoesSetor,filtro.setor) + '</select></label>' +
     '<label>Status<select id="acomp-status">' + opcoesFiltroAcompanhamento(opcoesStatus,filtro.status) + '</select></label>' +
     '<button type="button" class="btn" id="acomp-limpar">Limpar filtros</button></div>' +
-    '<p class="legenda" id="acomp-contagem" role="status"></p><div class="acomp-rolagem" tabindex="0" role="region" aria-label="Solicitações de compras">' +
+    '<div class="acomp-resumo"><p class="legenda" id="acomp-contagem" role="status"></p>' +
+    (podeArquivar ? '<button type="button" class="btn" id="acomp-arquivar" hidden>Arquivar mês conferido</button>' : '')+'</div><div class="acomp-rolagem" tabindex="0" role="region" aria-label="Solicitações de compras">' +
     '<table class="acomp-tabela" aria-label="Acompanhamento de compras"><colgroup>' + '<col>'.repeat(6) + '</colgroup><thead><tr>' +
     '<th scope="col"><button type="button" class="acomp-ordenar" title="Inverter ordem cronológica">' + colunasAcompanhamento[0] + ' <span aria-hidden="true"></span></button></th>' +
     colunasAcompanhamento.slice(1).map(coluna => '<th scope="col">' + coluna + '</th>').join('') + '</tr></thead></table></div></div>';
   const tabela = el.querySelector('.acomp-tabela');
   const busca = el.querySelector('#acomp-busca'), setor = el.querySelector('#acomp-setor'), status = el.querySelector('#acomp-status');
+  const mes = el.querySelector('#acomp-mes');
+  const abas = [...el.querySelectorAll('[data-arquivo]')];
+  const arquivar = el.querySelector('#acomp-arquivar');
   const ordenar = tabela.querySelector('.acomp-ordenar');
+  let operando = false;
   let exibidas = [];
   function desenhar() {
     const termo = chaveNome(filtro.busca);
-    exibidas = linhas.filter(linha => linha.busca.includes(termo) && (!filtro.setor || linha.setor === filtro.setor) &&
+    const emArquivo = filtro.area === 'arquivados';
+    const secao = linhas.filter(linha => linha.arquivada === emArquivo);
+    for (const aba of abas) aba.setAttribute('aria-pressed', String((aba.dataset.arquivo === 'arquivados') === emArquivo));
+    if (arquivar) {
+      arquivar.hidden = emArquivo || !filtro.mes;
+      arquivar.disabled = operando || !secao.some(l => l.mes === filtro.mes && l.finalizada && !l.sc._pendente);
+    }
+    exibidas = secao.filter(linha => (!filtro.mes || linha.mes === filtro.mes) && linha.busca.includes(termo) && (!filtro.setor || linha.setor === filtro.setor) &&
       (!filtro.status || (filtro.status === '__vazio' ? !linha.status : linha.status === filtro.status)));
     if (!filtro.recentes) exibidas.reverse(); // lista() já entrega a mais recente primeiro.
     ordenar.parentElement.setAttribute('aria-sort', filtro.recentes ? 'descending' : 'ascending');
     ordenar.querySelector('span').textContent = filtro.recentes ? '↓' : '↑';
-    el.querySelector('#acomp-contagem').textContent = exibidas.length + ' de ' + linhas.length + ' solicitações';
+    el.querySelector('#acomp-contagem').textContent = exibidas.length + ' de ' + secao.length + ' solicitações';
     for (const corpo of Array.from(tabela.tBodies)) corpo.remove();
-    tabela.insertAdjacentHTML('beforeend', exibidas.length ? exibidas.map((linha,indice) => registroAcompanhamento(linha,indice,abertas)).join('') :
-      '<tbody><tr><td colspan="6" class="acomp-vazio">' + (linhas.length ? 'Nenhuma solicitação corresponde aos filtros.' : 'Nenhuma solicitação cadastrada.') + '</td></tr></tbody>');
+    tabela.insertAdjacentHTML('beforeend', exibidas.length ? exibidas.map((linha,indice) => registroAcompanhamento(linha,indice,abertas,podeArquivar)).join('') :
+      '<tbody><tr><td colspan="6" class="acomp-vazio">' + (secao.length ? 'Nenhuma solicitação corresponde aos filtros.' : emArquivo ? 'Nenhuma solicitação arquivada.' : 'Nenhuma solicitação ativa.') + '</td></tr></tbody>');
     for (const corpo of tabela.querySelectorAll('tbody[data-indice]')) {
       const linha = exibidas[Number(corpo.dataset.indice)];
-      if (abertas.has(String(linha.sc.id))) renderDetalhesCompraSC(corpo.querySelector('.acomp-detalhes div'), linha.sc);
+      if (abertas.has(String(linha.sc.id))) renderDetalhesCompraSC(corpo.querySelector('.acomp-detalhes div'), linha.sc, linha);
     }
   }
+  async function gravarArquivo(ids, restaurar, mesEscolhido) {
+    if (operando || !podeArquivar || !ids.length) return;
+    operando = true;
+    const erros = [];
+    let feitos = 0;
+    let iniciado = false;
+    try {
+      if (!restaurar) {
+        const pendentes = linhas.filter(l => !l.arquivada && l.mes === mesEscolhido && !ids.includes(l.sc.id)).length;
+        const qtd = n => n === 1 ? '1 pedido' : n + ' pedidos';
+        const confirmarMes = 'Você conferiu todos os pedidos de '+nomeMes(mesEscolhido)+'? ' + qtd(ids.length) +
+          (ids.length === 1 ? ' recebido ou cancelado será arquivado.' : ' recebidos ou cancelados serão arquivados.') +
+          (pendentes ? ' ' + qtd(pendentes) + (pendentes === 1 ? ' continuará em Ativos.' : ' continuarão em Ativos.') : '');
+        if (!await confirmar(confirmarMes,{titulo:'Fechar '+nomeMes(mesEscolhido), ok:'Arquivar mês conferido'})) return;
+      }
+      if (!el.contains(tabela)) return;
+      iniciado = true;
+      if (arquivar) arquivar.disabled = true;
+      for (const botao of tabela.querySelectorAll('.acomp-restaurar')) botao.disabled = true;
+      if (restaurar) {
+        const resposta = await api('restaurarAcompanhamento',{id:ids[0]});
+        if (!resposta?.ok || resposta.id !== ids[0]) throw new Error('O servidor não confirmou a restauração.');
+        feitos = 1;
+      } else {
+        for (let i = 0; i < ids.length; i += 25) {
+          const resposta = await api('arquivarAcompanhamento',{mes:mesEscolhido,ids:ids.slice(i,i+25)});
+          if (!resposta?.ok || !Array.isArray(resposta.arquivados) || !Array.isArray(resposta.recusados)) {
+            throw new Error('O servidor não confirmou o arquivamento.');
+          }
+          feitos += resposta.arquivados.length;
+          erros.push(...resposta.recusados.map(r => r.motivo || 'Situação alterada durante a conferência.'));
+        }
+      }
+    } catch (e) {
+      erros.push(e.message || 'Falha de conexão.');
+    } finally {
+      if (iniciado) await puxar();
+      operando = false;
+      if (el.contains(tabela)) TELAS.acompanhamento(el);
+    }
+    const mensagem = restaurar ? (feitos ? 'Pedido restaurado.' : 'Restauração pendente.') :
+      feitos + ' de ' + ids.length + ' pedidos com arquivamento confirmado.';
+    toast(mensagem + (erros.length ? ' '+[...new Set(erros)].join(' ') : ''), erros.length ? 'ruim' : 'bom');
+  }
+
+  for (const aba of abas) aba.onclick = () => { filtro.area = aba.dataset.arquivo; desenhar(); };
+  mes.onchange = () => { filtro.mes = mes.value; desenhar(); };
+  if (arquivar) arquivar.onclick = () => {
+    const mesEscolhido = filtro.mes;
+    if (!mesEscolhido || filtro.area === 'arquivados') return;
+    const ids = linhas.filter(l => l.mes === mesEscolhido && !l.arquivada && l.finalizada && !l.sc._pendente).map(l => l.sc.id);
+    return gravarArquivo(ids,false,mesEscolhido);
+  };
   tabela.addEventListener('click', evento => {
+    const editar = evento.target.closest('.acomp-editar-status');
+    if (editar) {
+      editarStatusAcompanhamento(exibidas[Number(editar.closest('tbody').dataset.indice)]);
+      return;
+    }
+    const restaurar = evento.target.closest('.acomp-restaurar');
+    if (restaurar) {
+      const linha = exibidas[Number(restaurar.closest('tbody').dataset.indice)];
+      if (linha?.arquivada && !linha.sc._pendente) void gravarArquivo([linha.sc.id],true,linha.mes);
+      return;
+    }
     const botao = evento.target.closest('.acomp-expandir');
     if (!botao) return;
     const corpo = botao.closest('tbody'), linha = exibidas[Number(corpo.dataset.indice)];
@@ -147,7 +318,7 @@ TELAS.acompanhamento = function (el) {
     botao.setAttribute('aria-expanded',String(abrir));
     if (abrir) {
       abertas.add(String(linha.sc.id));
-      renderDetalhesCompraSC(detalhe.querySelector('div'),linha.sc);
+      renderDetalhesCompraSC(detalhe.querySelector('div'),linha.sc,linha);
     } else abertas.delete(String(linha.sc.id));
   });
   busca.oninput = () => { filtro.busca = busca.value; desenhar(); };
@@ -155,7 +326,7 @@ TELAS.acompanhamento = function (el) {
   status.onchange = () => { filtro.status = status.value; desenhar(); };
   ordenar.onclick = () => { filtro.recentes = !filtro.recentes; desenhar(); };
   el.querySelector('#acomp-limpar').onclick = () => {
-    filtro.busca = filtro.setor = filtro.status = busca.value = setor.value = status.value = '';
+    filtro.mes = mes.value = filtro.busca = filtro.setor = filtro.status = busca.value = setor.value = status.value = '';
     desenhar();
   };
   document.getElementById('acomp-nova').onclick = novaSolicitacaoInterna;

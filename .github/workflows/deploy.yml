@@ -56,6 +56,8 @@ jobs:
           node tests/backend-pos-v18.mjs
           node tests/contexto-sql.mjs
           node tests/acompanhamento.mjs
+          node tests/arquivo-acompanhamento.mjs
+          node tests/arquivo-acompanhamento-ui.mjs
           node tests/baixas-parciais.mjs
           node tests/solicitacao-cadastro.mjs
           node tests/solicitante-rh.mjs
