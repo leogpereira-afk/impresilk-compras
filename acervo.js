@@ -55,8 +55,8 @@ async function subirArquivos(files, aoTerminarCada) {
     try {
       const meta = await enviarArquivo(f, (p) => { barra.style.width = (p * 100) + '%'; }, cancelar);
       barra.style.background = 'var(--verde)';
+      if (aoTerminarCada) await aoTerminarCada(meta, f);
       metas.push(meta);
-      if (aoTerminarCada) aoTerminarCada(meta, f);
     } catch (e) {
       falhas++;
       linha.querySelector('.meta').innerHTML = '<span style="color:var(--vermelho)">falhou: ' + esc(e.message) + '</span>';
@@ -195,6 +195,9 @@ TELAS.catalogos = function (el) {
 function formularioCatalogo(files, fornecedorId = '') {
   const arquivos = Array.from(files || []);
   if (!arquivos.length || !arquivosCabemNoAcervo(arquivos)) return;
+  const enviados = new Map();
+  const guardados = new Set();
+  let enviando = false;
   abrirModal({
     titulo: 'Subir ' + arquivos.length + ' catálogo(s)',
     corpo: '<div id="fProj">' +
@@ -206,33 +209,37 @@ function formularioCatalogo(files, fornecedorId = '') {
       '</div>' +
       campo('Fornecedor do catálogo', seletor('fornecedorId', fornecedorId, opcoesRede('forn'), 'Sem vínculo')) +
       campo('Descrição (opcional)', entrada('descricao', '', { placeholder: 'Ex.: catálogo de perfis de alumínio 2026' })) +
-    '</div>',
+    '<p role="alert" data-erro-envio hidden></p></div>',
     acoes: [
       { texto: 'Voltar', aoClicar: () => fecharModal() },
       { texto: 'Enviar', classe: 'primario', aoClicar: async (fundo) => {
-        const d = lerCampos(fundo.querySelector('#fProj'));
-        fecharEste(fundo);
-        const metas = await subirArquivos(arquivos, (meta, file) => {
-          salvar('proj', {
-            nome: file.name.replace(/\.[^.]+$/, ''),
-            arquivoNome: file.name,
-            arquivoId: meta.id,
-            tamanho: file.size,
-            mime: file.type,
-            fornecedorId: d.fornecedorId,
-            obraId: d.obraId,
-            obra: nomeObra(d.obraId),
-            disciplina: d.disciplina,
-            revisao: d.revisao || 'R00',
-            descricao: d.descricao,
-            versoes: []
-          });
-        });
-        render();
-        if (!metas.length) { toast('Nenhum arquivo subiu — nada foi salvo. Tente de novo.', 'ruim'); return; }
-        toast(metas.length < arquivos.length
-          ? metas.length + ' de ' + arquivos.length + ' catálogos salvos'
-          : 'Catálogo disponível para a equipe', metas.length < arquivos.length ? 'ruim' : 'bom');
+        if (enviando) return;
+        enviando = true;
+        const erro = fundo.querySelector('[data-erro-envio]');
+        erro.hidden = true;
+        try {
+          const d = lerCampos(fundo.querySelector('#fProj'));
+          const pendentes = arquivos.filter(f => !enviados.has(f));
+          if (pendentes.length) await subirArquivos(pendentes, (meta, f) => enviados.set(f, meta));
+          for (const file of arquivos) {
+            const meta = enviados.get(file);
+            if (!meta || guardados.has(file)) continue;
+            salvar('proj', {
+              nome: file.name.replace(/\.[^.]+$/, ''), arquivoNome: file.name, arquivoId: meta.id,
+              tamanho: file.size, mime: file.type, fornecedorId: d.fornecedorId,
+              obraId: d.obraId, obra: nomeObra(d.obraId), disciplina: d.disciplina,
+              revisao: d.revisao || 'R00', descricao: d.descricao, versoes: []
+            });
+            guardados.add(file);
+          }
+          if (guardados.size < arquivos.length) throw new Error('O envio de parte dos arquivos não terminou.');
+          fecharEste(fundo); render();
+          toast('Catálogos guardados. Acompanhe a sincronização no rodapé.', 'bom');
+        } catch (e) {
+          erro.textContent = guardados.size + ' de ' + arquivos.length + ' catálogo(s) guardado(s). ' +
+            e.message + ' Tente novamente para concluir os pendentes.';
+          erro.hidden = false;
+        } finally { enviando = false; }
       } }
     ]
   });
@@ -382,6 +389,7 @@ TELAS.manuais = function (el) {
 function editarDocumento(id, arquivo) {
   const d = id ? achar('doc', id) : {};
   const opcoesObra = [{ v: 'empresa', t: 'Empresa (Impresilk)' }].concat(obras().map((o) => ({ v: o.id, t: o.nome })));
+  let enviando = false, anexoEnviado = null;
   abrirModal({
     titulo: id ? 'Editar manual' : 'Novo manual',
     corpo: '<div id="fDoc">' +
@@ -402,7 +410,7 @@ function editarDocumento(id, arquivo) {
       campo('Observação', areaTexto('obs', d.obs)) +
       (id && d.arquivoId ? '<p class="legenda">Arquivo atual: ' + esc(d.arquivoNome || '—') + '</p>' : '') +
       (!arquivo ? '<div class="campo"><label>Arquivo (opcional)</label><input type="file" id="docArq"></div>' : '') +
-    '</div>',
+    '<p role="alert" data-erro-manual hidden></p></div>',
     acoes: [
       (id ? { texto: 'Apagar', classe: 'perigo', aoClicar: async () => {
         if (!await confirmar('Apagar este manual?', { perigo: true, ok: 'Apagar' })) return;
@@ -411,24 +419,30 @@ function editarDocumento(id, arquivo) {
       } } : null),
       { texto: 'Voltar', aoClicar: () => fecharModal() },
       { texto: 'Salvar', classe: 'primario', aoClicar: async (fundo) => {
-        const dados = lerCampos(fundo.querySelector('#fDoc'));
-        const escolhido = arquivo || (fundo.querySelector('#docArq') && fundo.querySelector('#docArq').files[0]);
-        if (!dados.nome.trim()) dados.nome = dados.tipo;
-        // O formulário só fecha DEPOIS do upload: se o arquivo falhar, tudo que
-        // foi digitado (tipo, número, órgão, validade) continua na tela.
-        let extra = {};
-        if (escolhido) {
-          const metas = await subirArquivos([escolhido]);
-          if (!metas.length) {
-            toast('O arquivo não subiu — nada foi salvo. Confira a internet e tente de novo.', 'ruim');
-            return;
+        if (enviando) return;
+        enviando = true;
+        const erro = fundo.querySelector('[data-erro-manual]');
+        erro.hidden = true;
+        try {
+          const dados = lerCampos(fundo.querySelector('#fDoc'));
+          const escolhido = arquivo || fundo.querySelector('#docArq')?.files[0];
+          if (!dados.nome.trim()) dados.nome = dados.tipo;
+          let extra = {};
+          if (escolhido) {
+            if (escolhido !== anexoEnviado?.file) {
+              const [meta] = await subirArquivos([escolhido]);
+              if (!meta) throw new Error('O arquivo não subiu. Confira a conexão e tente novamente.');
+              anexoEnviado = {file:escolhido, meta};
+            }
+            extra = { arquivoId: anexoEnviado.meta.id, arquivoNome: escolhido.name, tamanho: escolhido.size, mime: escolhido.type };
           }
-          extra = { arquivoId: metas[0].id, arquivoNome: escolhido.name, tamanho: escolhido.size, mime: escolhido.type };
-        }
-        fecharEste(fundo);
-        salvar('doc', Object.assign({}, d, dados, extra, { obra: dados.obraId === 'empresa' ? 'Empresa' : nomeObra(dados.obraId) }));
-        render();
-        toast('Documento salvo', 'bom');
+          salvar('doc', Object.assign({}, d, dados, extra, { obra: dados.obraId === 'empresa' ? 'Empresa' : nomeObra(dados.obraId) }));
+          fecharEste(fundo); render();
+          toast('Manual guardado. Acompanhe a sincronização no rodapé.', 'bom');
+        } catch (e) {
+          erro.textContent = 'Não foi possível guardar o manual. ' + e.message;
+          erro.hidden = false;
+        } finally { enviando = false; }
       } }
     ].filter(Boolean)
   });

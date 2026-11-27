@@ -1,3 +1,4 @@
+import {referenciasOrdem} from '../os-ordem.js';
 import {readFileSync} from 'node:fs';
 import {stripTypeScriptTypes} from 'node:module';
 import vm from 'node:vm';
@@ -26,10 +27,35 @@ test('Zero preservado',()=>assert.equal(doc.valor,0));
 test('Campo ausente não vira zero',()=>assert.equal(normalizarConferencia({id:2},'contas').valor,null));
 test('Campos de autenticação excluídos',()=>assert(!doc.campos.some(c=>c.campo==='token')));
 
-const ctx=vm.createContext({console,document:{addEventListener(){}},S:{reg:{}},localStorage:{getItem(){return null}},crypto});
+const ctx=vm.createContext({console,referenciasOrdem,document:{addEventListener(){}},S:{reg:{}},localStorage:{getItem(){return null}},crypto});
 for(const f of ['ui.js','qualificacao.js','compras.js','inteligencia.js','rede.js','transporte.js'])vm.runInContext(readFileSync(f,'utf8'),ctx);
 vm.runInContext("function lista(c){return S.reg[c]||[];} function achar(c,id){return lista(c).find(r=>r.id===id)||null;}",ctx);
 const run=s=>vm.runInContext(s,ctx);
+test('Custo por O.S. usa a origem vigente por linha e fecha o líquido, inclusive desconto e frete',()=>{
+  const scs=[{id:'a',os:{numero:'Atual-A'},itens:[{id:'ia'}]}, {id:'b',os:{numero:'Atual-B'},itens:[{id:'ib'}]}];
+  const ordem={id:'teste',situacao:'emitida', os:{numero:'Antiga'},totalLiquido:11,itens:[
+    {id:'ia',origemScId:'a',qtd:2,preco:3}, {id:'ib',origemScId:'b',qtd:1,preco:3},
+    {id:'avulso',qtd:1,preco:1}],recebimentos:[]};
+  ctx.S.reg={oc:[ordem],sc:scs,cot:[]};
+  ctx.noPeriodo=()=>true;
+  const grupos=JSON.parse(JSON.stringify(run('resumoInteligencia().porOS')));
+  assert.deepEqual(grupos.map(x=>[x.numero,x.total,x.quantidade]),[['Atual-A',6.6,1],['Atual-B',3.3,1],['Sem O.S.',1.1,1]]);
+  assert.equal(ordem.os.numero,'Antiga');
+  ordem.totalLiquido=0.01;
+  assert.equal(grupos.reduce((s,x)=>s+Math.round(x.total*100),0),1100);
+  assert.equal(run('custoPorOSDaOrdem(S.reg.oc[0]).reduce((s, x) => s+x.centavos, 0)'),1);
+  ctx.S.reg={};
+});
+test('Itens de legado usam ID inequívoco, cotação-mãe e vínculo reverso',()=>{
+  const cotacoes=[{id:'filha',cotacaoOrigemId:'mae'}, {id:'mae',scIds:['s','s2'],itens:[{id:'i',origemScId:'s'}]}];
+  const scs=[{id:'s',os:{numero:'Vigente'},itens:[{id:'antigo'}]}, {id:'s2',os:{numero:'Outra'},itens:[{id:'b'}]}];
+  const o={id:'o',cotacaoId:'filha',os:{numero:'Emitida'},itens:[{id:'i'},{id:'b'},{id:'solto'}]};
+  assert.deepEqual(referenciasOrdem(o,cotacoes,scs).porItem.map(x=>x?.numero),['Vigente','Outra',undefined]);
+  scs[0].ocIds=['o'];delete o.cotacaoId;o.itens=[{id:'antigo'},{id:'solto'}];
+  assert.deepEqual(referenciasOrdem(o,[],scs).porItem.map(x=>x?.numero),['Vigente',undefined]);
+  scs[0].apagadoEm='removida';assert.equal(referenciasOrdem(o,[],scs).porItem[0],null);
+  assert.equal(referenciasOrdem(o,[],[]).porItem[0].numero,'Emitida');
+});
 test('Entrega não medida pela edição',()=>assert.equal(run("atrasoEntregaReal({atualizadoEm:'2026-09-09',entregaPrevista:'2026-09-01'})"),null));
 test('Prazo real',()=>assert.equal(run("atrasoEntregaReal({recebidoEm:'2026-09-03',entregaPrevista:'2026-09-01'})"),2));
 test('Quantidade parcial',()=>assert.equal(run("saldoMaterial({itens:[{id:'a',qtd:10,preco:5}],recebimentos:[{itens:[{itemId:'a',qtd:4}]}]}).valorItens"),30));

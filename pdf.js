@@ -245,7 +245,11 @@ function rodapePDF(doc, texto) {
 }
 
 /* ── Ordem de Compra ───────────────────────────────────────────────────────── */
-async function pdfOC(o, cfg) {
+function rotuloOSCompra(os) {
+  return os?.numero ? os.numero + (os.cliente ? ' — ' + os.cliente : '') : 'Sem O.S.';
+}
+
+async function pdfOC(o, cfg, referencias = referenciasOSDaCompra(o)) {
   if (typeof pendenciasCadastroEmpresa === 'function' && typeof AUTH !== 'undefined' && AUTH.temCracha() && typeof ehDirecao === 'function' && ehDirecao()) {
     const faltam = pendenciasCadastroEmpresa(cfg?.empresa);
     if (faltam.length) toast('Confira o cadastro da empresa antes de enviar este PDF: falta ' + faltam.join(', ') + '.', 'ruim');
@@ -265,9 +269,8 @@ async function pdfOC(o, cfg) {
     ['Fornecedor', f.nome], ['CNPJ', fmt.cnpj(f.cnpj)], ['Inscrição estadual', f.ie],
     ['Contato / representante', f.contato], ['Telefone', fmt.telefone(f.telefone)], ['E-mail', f.email],
     ['Endereço', f.endereco], ['Destino', o.obra || ''], ['Data de emissão', fmt.data(o.dataEmissao)],
-    // Quando a compra é para um trabalho de cliente, o número da O.S. vai
-    // impresso: é por ele que a nota do fornecedor é conferida depois.
-    ...((o.os && o.os.numero) ? [['O.S. / trabalho', o.os.numero + (o.os.cliente ? ' — ' + o.os.cliente : '')]] : [])
+    ['O.S. registrada na ordem', rotuloOSCompra(referencias.emitida)],
+    ['O.S. vigente por material', 'Confira a referência em cada item abaixo.']
   ], 3);
 
   y = tituloSecao(doc, y + 2, 'Condições comerciais', cabecalhoNovaPagina);
@@ -289,7 +292,9 @@ async function pdfOC(o, cfg) {
     { titulo: 'TOTAL', largura: 29, alinha: 'right' }
   ];
   const linhas = (o.itens || []).map((i, n) => [
-    n + 1, i.descricao + (i.nomeFornecedor ? '\nNo fornecedor: ' + i.nomeFornecedor + (i.codigoFornecedor ? ' · cód. ' + i.codigoFornecedor : '') : ''), i.marca || '', i.unid || '',
+    n + 1, i.descricao + '\nO.S. vigente: ' + rotuloOSCompra(referencias.porItem[n]) +
+      (referencias.historicoItens?.[n] && rotuloOSCompra(referencias.historicoItens[n].os) !== rotuloOSCompra(referencias.porItem[n])
+        ? '\nO.S. na emissão: ' + rotuloOSCompra(referencias.historicoItens[n].os) : '') + (i.nomeFornecedor ? '\nNo fornecedor: ' + i.nomeFornecedor + (i.codigoFornecedor ? ' · cód. ' + i.codigoFornecedor : '') : ''), i.marca || '', i.unid || '',
     fmt.numero(i.qtd), fmt.brl(i.preco), fmt.brl((Number(i.qtd) || 0) * (Number(i.preco) || 0))
   ]);
   y = tabela(doc, y, colunas, linhas, cabecalhoNovaPagina);

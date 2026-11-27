@@ -38,20 +38,31 @@ export function validarDocumento(col: string, novo: any, antigo: any) {
     }
   }
   const recebimentos = new Set<string>();
+  const anteriores = new Map((antigo?.recebimentos || []).map((r: any) => [r.id, r] as const));
+  const acumulado = new Map<string, number>(novo.itens.map((i: any) => [i.id, totalRecebido(antigo || {}, i.id)] as const));
   for (const r of (novo.recebimentos || [])) {
     exigir(r && typeof r.id === "string" && r.id && !recebimentos.has(r.id), "Recebimento sem identificação ou duplicado.");
     recebimentos.add(r.id);
     exigir(Array.isArray(r.itens) && r.itens.length, "Informe o que chegou no recebimento.");
+    const anterior: any = anteriores.get(r.id);
     const recebidos = new Set<string>();
     for (const i of r.itens) {
       exigir(ids.has(i.itemId) && !recebidos.has(i.itemId), "O recebimento contém item desconhecido ou repetido.");
       recebidos.add(i.itemId);
       exigir(qtd(i.qtd), "Quantidade recebida inválida: use um número positivo.");
       const itemPedido = novo.itens.find((x: any) => x.id === i.itemId);
-      const recebimentoExistente = (antigo?.recebimentos || []).some((x: any) => x.id === r.id);
-      if (!recebimentoExistente && i.unid && itemPedido?.unid) exigir(unidade(i.unid) === unidade(itemPedido.unid), "A unidade do material mudou desde a abertura do recebimento. Atualize a ordem antes de registrar.");
+      if (!anterior) {
+        if (i.unid && itemPedido?.unid) exigir(unidade(i.unid) === unidade(itemPedido.unid), "A unidade do material mudou desde a abertura do recebimento. Atualize a ordem antes de registrar.");
+        const antes = Number(acumulado.get(i.itemId)) || 0;
+        if (antes + i.qtd > itemPedido.qtd + 0.001) {
+          const aceite = i.excedenteConfirmado;
+          exigir(aceite?.pedido === itemPedido.qtd && typeof aceite?.recebidoAntes === "number" &&
+            Math.abs(aceite.recebidoAntes - antes) < 0.000001,
+            "O recebimento excede o saldo atual. Confira a ordem atualizada e confirme a quantidade excedente antes de registrar.");
+        }
+        acumulado.set(i.itemId, antes + i.qtd);
+      }
     }
-    const anterior = (antigo?.recebimentos || []).find((a: any) => a.id === r.id);
     if (anterior) exigir(JSON.stringify(anterior.itens) === JSON.stringify(r.itens), "As quantidades de um recebimento já registrado não podem ser substituídas. Registre uma ocorrência para revisão.");
   }
   if (novo.encerradaComFalta) exigir(typeof novo.encerradaComFalta === "string" && novo.encerradaComFalta.trim().length >= 3, "Descreva o motivo para encerrar com falta.");
@@ -192,10 +203,50 @@ export function comprometidoItem(o: any, i: any): number {
   return o.encerradaComFalta || o.situacao === 'entregue' ? Math.min(i.qtd, totalRecebido(o, i.id)) : i.qtd;
 }
 
+// A retirada disputa o mesmo snapshot usado por quem abre a cotação ou a ordem.
+export function validarRetiradaOrigem(col: string, atual: any, contexto: any[], apagar: boolean) {
+  if (!atual) return;
+  const existentes = contexto.filter(r => !r.apagadoEm);
+  const ordens = existentes.filter(r => r._col === 'oc');
+  const cotacoes = existentes.filter(r => r._col === 'cot');
+  if (col === 'sc') {
+    const aberta = ordens.find(o => !['entregue', 'cancelada'].includes(o.situacao) &&
+      (ordemDaSolicitacao(atual, o) || o.scIds?.includes(atual.id) || atual.ocIds?.includes(o.id)));
+    exigir(!aberta && !cotacaoAbertaDaSC(atual, cotacoes),
+      'Há uma ordem de compra ou cotação em aberto para esta solicitação. Confira os documentos vinculados antes de retirá-la.');
+  }
+  if (col === 'cot') {
+    exigir(atual.situacao !== 'aprovada' && !ordens.some(o => o.cotacaoId === atual.id || o.id === atual.ocId),
+      'Esta cotação já gerou uma ordem de compra. Abra a ordem vinculada para conferir.');
+    exigir(!cotacoes.some(c => c.cotacaoOrigemId === atual.id && c.situacao === 'aberta'),
+      'Há uma cotação de saldo aberta a partir desta cotação.');
+  }
+  if (apagar && col === 'oc') {
+    exigir(!cotacoes.some(c => c.situacao === 'aprovada' && (c.ocId === atual.id || atual.cotacaoId === c.id)),
+      'Esta ordem registra uma proposta aprovada e deve permanecer no histórico. Use a opção de cancelar a ordem, quando cabível.');
+  }
+}
+
 // Conferência no snapshot usado pela RPC contextual: compras de documentos
 // diferentes disputam o mesmo saldo, e não apenas a mesma linha do banco.
 export function validarCompromissos(col: string, novo: any, antigo: any, contexto: any[]) {
   if (!['sc', 'oc', 'cot'].includes(col)) return;
+  const retirando = antigo && novo.situacao !== antigo.situacao && ['cancelada', 'recusada'].includes(novo.situacao);
+  if (retirando && (col === 'sc' || col === 'cot')) validarRetiradaOrigem(col, antigo, contexto, false);
+  if (col === 'cot' && !novo.apagadoEm && novo.situacao === 'aberta') {
+    for (const sid of novo.scIds || []) {
+      const sc = contexto.find(r => r._col === 'sc' && r.id === sid);
+      exigir(sc && !sc.apagadoEm && !['cancelada', 'recusada'].includes(sc.situacao),
+        'A solicitação de origem não está ativa. Confira o vínculo antes de cotar.');
+    }
+    for (const i of novo.itens || []) {
+      if (!i.origemScId) continue;
+      const sc = contexto.find(r => r._col === 'sc' && r.id === i.origemScId);
+      const item = sc?.itens?.find((x: any) => x.id === i.origemScItemId);
+      exigir(sc && !sc.apagadoEm && !['cancelada', 'recusada'].includes(sc.situacao) && item && unidadeCompativel(item.unid, i.unid),
+        'O item da cotação mudou na solicitação de origem. Atualize antes de continuar.');
+    }
+  }
   if ((col === 'oc' || col === 'cot') && !novo.apagadoEm && novo.situacao !== 'cancelada') {
     const origens = (r: any) => new Set([...(r?.scIds || []), ...(r?.itens || []).map((i: any) => i.origemScId)].filter(Boolean));
     const anteriores = origens(antigo);

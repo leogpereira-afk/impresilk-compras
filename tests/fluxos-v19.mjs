@@ -46,7 +46,21 @@ await test('Cancelar depois de receber encerra apenas saldo e conserva o recebid
 await test('Botão de cancelar não permanece genérico quando houve recebimento',()=>{const w=cliente();const html=w.botoesFluxoOC({...oc,situacao:'parcial',recebimentos:[{id:'r1',itens:[{itemId:'i1',qtd:4}]}]});assert(!html.includes('data-fluxo="cancelada"'));assert.match(html,/Encerrar.*falta|saldo restante/i);});
 await test('Item recebido bloqueia troca de unidade e material no editor',()=>{const w=cliente({oc:[{...clone(oc),recebimentos:[{id:'r1',itens:[{itemId:'i1',qtd:4}]}]}]});w.S.ocEditando=w.S.reg.oc[0];const root=w.document.createElement('div');root.id='itensOC';root.innerHTML=w.linhaItem(w.S.reg.oc[0].itens[0],true);w.document.body.appendChild(root);w.ligarItens(root,true);assert.equal(root.querySelector('[data-i="unid"]').disabled,true);assert.equal(root.querySelector('[data-i="materialId"]').disabled,true);});
 await test('Cartão de compras geradas não expõe preço nem atalho ao solicitante',()=>{const s={...clone(sc),ocIds:['o1']};const w=cliente({sc:[s],oc:[{...oc,codigo:'OC-TESTE',totalLiquido:100}]});w.podeVer=()=>false;const root=w.document.querySelector('main');w.telaSolicitacao(root,'s1');const card=[...root.querySelectorAll('.cartao')].find(c=>c.querySelector('h3')?.textContent==='Compras geradas');assert(card);assert(!/R\$|100,00/.test(card.textContent));assert.equal(card.querySelector('[data-veroc]'),null);});
-await test('Compra parcial válida preserva preço, unidade e origem',async()=>{const c=clone(cot);c.itens.push({id:'i2',descricao:'Tinta',unid:'L',qtd:2});const w=cliente({sc:[sc],cot:[c],oc:[]});await w.escolherFornecedor(w.S.reg.cot[0],'f1');assert.equal(w.S.reg.oc.length,1);const i=w.S.reg.oc[0].itens[0];assert.equal(i.qtd,10);assert.equal(i.preco,10);assert.equal(i.unid,'un');assert.equal(i.origemScId,'s1');});
+await test('Compra parcial envia a proposta vista e aguarda confirmação antes de abrir a OC',async()=>{
+ const c=clone(cot);c.itens.push({id:'i2',descricao:'Tinta',unid:'L',qtd:2});
+ const w=cliente({sc:[sc],cot:[c],oc:[]});let chamada,navegou;
+ w.api=async(action,body)=>{chamada={action,body};assert.equal(w.gravacoes.length,0);return {ok:true,ocId:'cot-c1'};};
+ w.puxar=async()=>{w.S.reg.oc=[{id:'cot-c1'}];};w.irPara=rota=>{navegou=rota;};
+ await w.escolherFornecedor(w.S.reg.cot[0],'f1');
+ assert.equal(chamada.action,'aprovarProposta');assert.deepEqual(clone(chamada.body.revisao.itens),c.itens);
+ assert.equal(chamada.body.revisao.fornecedores[0].precos.i1,10);assert.equal(navegou,'compras/cot-c1');assert.equal(w.gravacoes.length,0);
+});
+await test('Proposta alterada no servidor mantém a cotação aberta e solicita nova conferência',async()=>{
+ const w=cliente({sc:[sc],cot:[cot],oc:[]});let atualizou=false;
+ w.api=async()=>{throw Object.assign(new Error('Confira os preços.'),{status:409});};w.puxar=async()=>{atualizou=true;};
+ await w.escolherFornecedor(w.S.reg.cot[0],'f1');
+ assert(atualizou);assert(w.toasts.some(t=>t.includes('Confira os preços.')));assert.equal(w.gravacoes.length,0);
+});
 
 await test('Recebimento envia operação específica sem se apresentar como edição da OC',async()=>{const w=cliente({oc:[oc]});w.telaReceberOC(w.S.reg.oc[0]);w.modal.fundo.querySelector('[data-rec]').value='4';await w.modal.opcoes.acoes[1].aoClicar(w.modal.fundo);const r=w.gravacoes.find(g=>g.c==='oc')?.r;assert(r);assert.equal(r._operacao,'recebimento');assert.equal(r.recebimentos[0].itens[0].qtd,4);});
 await test('Encerrar saldo depois de recebimento pendente não herda operação limitada',async()=>{const o={...clone(oc),_operacao:'recebimento',situacao:'parcial',recebimentos:[{id:'r1',itens:[{itemId:'i1',qtd:4}]}]};const w=cliente({oc:[o],sc:[sc]});await w.avancarOC(w.S.reg.oc[0],'encerrar');assert.notEqual(w.gravacoes.find(g=>g.c==='oc').r._operacao,'recebimento');});

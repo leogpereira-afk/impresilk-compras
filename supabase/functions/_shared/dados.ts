@@ -182,7 +182,8 @@ export async function idPorNumero(colecao: string, numero: number): Promise<stri
 }
 
 export async function lerNumeracao(): Promise<Record<string, { n: number }>> {
-  const { data } = await db.from("compras_seq").select("colecao, n");
+  const { data, error } = await db.from("compras_seq").select("colecao, n");
+  if (error) throw new Error("Não foi possível exportar a numeração.");
   const saida: Record<string, { n: number }> = {};
   for (const l of (data || [])) saida["ultimo_" + l.colecao] = { n: l.n };
   return saida;

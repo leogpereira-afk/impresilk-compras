@@ -145,4 +145,31 @@ for(const [resposta,esperado] of [[{data:[]},404],[{data:[linhaPCP('900'),linhaP
   assert.equal((await vincular(h,'sc','p','711',null)).status,401);
   assert.deepEqual(h.records.get('sc/p'),pedido);
 }
+// Via do fornecedor após correção: mantém a emissão e expõe apenas a O.S.
+// e o cliente da linha, sem dados do PCP ou de solicitações vizinhas.
+{
+  const oc = {...ordem, id:'oc-mista', situacao:'rascunho', total:3, os:{numero:'Emitida'},
+    tokenPublico:'token-teste', itens:[{id:'linha',qtd:1,preco:3,unid:'un',origemScId:'p',origemScItemId:'item'}]};
+  const h=preparar({'sc/p':{...pedido,os:{numero:'Primeira',cliente:'Histórico'}},'oc/oc-mista':oc});
+  await h.ctx.gravar('oc',{...oc,situacao:'emitida',_versaoBase:1},'Compra');
+  const emitida = h.records.get('oc/oc-mista');
+  assert.equal(emitida.osItensNaEmissao[0].os.numero,'Primeira');
+  await vincular(h,'sc','p','920','Primeira');
+  assert.equal((await h.call({action:'verPublico',tipo:'oc',id:oc.id,t:'incorreto'})).status,403);
+  const via=await (await h.call({action:'verPublico',tipo:'oc',id:oc.id,t:oc.tokenPublico})).json();
+  assert.deepEqual(via.referenciasOS,{emitida:{numero:'Emitida',cliente:''},
+    porItem:[{numero:'920',cliente:'Cliente de teste'}],historicoItens:[{os:{numero:'Primeira',cliente:'Histórico'}}]});
+  assert.equal(via.registro.osItensNaEmissao,undefined);
+  assert.equal(via.referenciasOS.porItem[0].itens,undefined);
+  assert.deepEqual(h.records.get('oc/oc-mista'),emitida);
+}
+// Troca direta numa ordem antiga conserva o número anteriormente registrado.
+{
+  const h=preparar({'oc/o':{...ordem,os:{numero:'Antes',cliente:'Cliente anterior'}}});
+  await vincular(h,'oc','o','920','Antes');
+  await vincular(h,'oc','o','921','920');
+  const o=h.records.get('oc/o');
+  assert.equal(o.osNaEmissao.numero,'Antes');
+  assert.equal(o.os.numero,'921');
+}
 console.log('Vínculo de O.S., base PCP, auditoria, arquivo, origens, permissões, idempotência e concorrência verificados.');

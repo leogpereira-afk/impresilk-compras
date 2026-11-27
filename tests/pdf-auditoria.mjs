@@ -1,5 +1,6 @@
 // Usa o jsPDF distribuído com o app, sem navegador, rede, clientes ou gravação.
 import {readFileSync} from 'node:fs';
+import {referenciasOrdem} from '../os-ordem.js';
 import {resolve} from 'node:path';
 import vm from 'node:vm';
 import assert from 'node:assert/strict';
@@ -23,6 +24,8 @@ c.jspdf.jsPDF=function(opts){
   doc.save=nome=>{doc.nome=nome;return doc;};
   doc.textos=textos; doc.imagens=imagens; ultimo=doc; return doc;
 };
+let scs=[],cotacoes=[];
+c.referenciasOSDaCompra=o=>referenciasOrdem(o,cotacoes,scs);
 c.fetch=async url=>{fetches.push(url);throw new Error('Teste sem rede');};
 c.fmt={cnpj:v=>v||'',telefone:v=>v||'',data:v=>v||'',numero:v=>String(v||0),brl:v=>'R$ '+Number(v||0).toFixed(2)};
 c.totaisOC=o=>{const total=(o.itens||[]).reduce((n,i)=>n+Number(i.qtd||0)*Number(i.preco||0),0);return {total,totalLiquido:total,ipi:0,icms:0,difal:0};};
@@ -46,6 +49,21 @@ await test('OC comum produz PDF válido sem texto além da área de conteúdo',a
   assert(doc.output().startsWith('%PDF-'));
   assert(doc.nome.startsWith('OC-TESTE-'));
   assert(doc.textos.some(x=>x.texto==='VALOR LÍQUIDO FINAL'));
+});
+await test('PDF reemitido identifica a referência da emissão e a vigente de cada item',async()=>{
+  scs=[{id:'sc-A',os:{numero:'TRAB-A',cliente:'Cliente A'}},{id:'sc-B',os:{numero:'TRAB-B',cliente:'Cliente B'}}];
+  const oc=ordem({os:{numero:'ORIGINAL',cliente:'Histórico'},itens:[
+    {id:'a',descricao:'Peça A',qtd:1,preco:3,origemScId:'sc-A'},
+    {id:'b',descricao:'Peça B',qtd:1,preco:1,origemScId:'sc-B'},
+    {id:'c',descricao:'Avulso',qtd:1,preco:2}]});
+  const doc=await gerar(oc);noPapel(doc);
+  const textos=doc.textos.map(t=>t.texto).join('\n');
+  assert.match(textos,/ORIGINAL — Histórico/);
+  assert.match(textos,/Peça A\nO.S. vigente: TRAB-A — Cliente A/);
+  assert.match(textos,/Peça B\nO.S. vigente: TRAB-B — Cliente B/);
+  assert.match(textos,/Avulso\nO.S. vigente: Sem O.S./);
+  assert.equal(oc.os.numero,'ORIGINAL');
+  scs=[];
 });
 await test('Logo usa arquivo existente e mantém sua proporção original',()=>{
   assert.equal(fetches[0],'icons/logo-impresilk.png');

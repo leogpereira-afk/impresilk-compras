@@ -12,7 +12,7 @@ const solicitante = {idPessoa:'000001',nome:'Pessoa de teste'};
 let pessoaConfirmada = null, salvo = null, avisos = [];
 let respostaOS = async () => ({ok:true,os:null});
 Object.assign(window, {
-  S:{cfg:{obras:[],setores:['Setor de teste']}},
+  S:{cfg:{obras:[{id:'antigo',nome:'Destino antigo',ativa:false},{id:'atual',nome:'Destino atual'}],setores:['Setor de teste']}},
   lista:() => [materialA,materialB,arquivo],
   achar:(tipo,id) => [materialA,materialB,arquivo].find(m => m.id===id) || null,
   podeVer:() => false,
@@ -29,6 +29,8 @@ window.eval(sources.join('\n'));
 window.toast = msg => avisos.push(msg);
 window.novaSolicitacaoInterna();
 const form=document.querySelector('#fSC');
+assert.equal(form.querySelector('[data-campo=obraId]').value,'atual');
+assert.equal(form.querySelector('[data-campo=obraId] option[value=antigo]'),null);
 const salvar=()=>[...form.closest('.modal').querySelectorAll('button')].find(b=>b.textContent==='Criar solicitação').click();
 const itens=()=>[...form.querySelectorAll('#itensSC [data-item]')];
 const set=(el,val,event='input')=>{el.value=val;el.dispatchEvent(new window.Event(event,{bubbles:true}));};

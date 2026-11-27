@@ -61,8 +61,10 @@ for fn in "${FUNCOES[@]}"; do
   # repo nao tem), e um `grep "^import"` perdia o import MULTILINHA -- que e o
   # do painel-auth, e o deploy dele quebrou por isso em 17/08/2026.
   while read -r dep; do
-    [ -f "_shared/$dep" ] && args+=(-F "file=@_shared/$dep;filename=../_shared/$dep;type=application/typescript")
-  done < <(grep -oE 'from "\.\./_shared/[A-Za-z0-9_.-]+\.ts"' "$fn/index.ts" \
+    tipo="application/typescript"
+    if [[ "$dep" == *.js ]]; then tipo="application/javascript"; fi
+    [ -f "_shared/$dep" ] && args+=(-F "file=@_shared/$dep;filename=../_shared/$dep;type=$tipo")
+  done < <(grep -oE 'from "\.\./_shared/[A-Za-z0-9_.-]+\.(ts|js)"' "$fn/index.ts" \
              | sed -E 's|.*_shared/||; s|"$||' | sort -u)
 
   # POST /functions/deploy com uma parte `metadata` em JSON. O caminho antigo

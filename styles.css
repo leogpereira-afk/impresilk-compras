@@ -127,6 +127,8 @@ p { margin: 0 0 .8em; }
 .g4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 
 .indicador { background: var(--papel); border: 1px solid var(--borda); border-radius: var(--raio); padding: 15px 16px; box-shadow: var(--sombra); }
+.indicador > span { display: block; }
+button.indicador { font: inherit; color: inherit; text-align: left; }
 .indicador .rotulo { font-size: .78rem; color: var(--texto-fraco); text-transform: uppercase; letter-spacing: .06em; }
 .indicador .valor { font-size: 1.6rem; font-weight: 700; margin-top: 4px; letter-spacing: -.02em; }
 .indicador .pe { font-size: .8rem; color: var(--texto-fraco); }

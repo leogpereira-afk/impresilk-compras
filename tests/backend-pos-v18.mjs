@@ -80,7 +80,7 @@ await test('cancelar parcial é recusado; encerrar com falta libera só saldo6',
  const old={...order('o1'),situacao:'parcial',recebimentos:[{id:'r',itens:[{itemId:'i1',qtd:4}]}]};const h=servidor(nucleo,{'sc/s1':sc,'oc/o1':old});await assert.rejects(()=>h.ctx.gravar('oc',{...old,situacao:'cancelada'},'A'),/Encerrar com falta/);await h.ctx.gravar('oc',{...old,situacao:'entregue',encerradaComFalta:'Fornecedor sem estoque'},'A');await h.ctx.gravar('oc',order('o2',6),'A');assert.equal(h.records.get('oc/o1').recebimentos[0].itens[0].qtd,4);await assert.rejects(()=>h.ctx.gravar('oc',order('o3',1),'A'),/saldo/);
 });
 await test('excedente registrado atende SC no máximo da quantidade OC',async()=>{
- const old={...order('o1',5),situacao:'confirmada'};const h=servidor(nucleo,{'sc/s1':sc,'oc/o1':old});await h.ctx.gravar('oc',{...old,_operacao:'recebimento',recebimentos:[{id:'r',itens:[{itemId:'i1',qtd:10}]}]},'A');const got=h.records.get('oc/o1');assert.equal(got.recebimentos[0].itens[0].qtd,10);assert.equal(h.ctx.saldoSolicitacao(sc,[got])[0].saldo,5);assert.equal(h.records.get('sc/s1').situacao,'em_compra');
+ const old={...order('o1',5),situacao:'confirmada'};const h=servidor(nucleo,{'sc/s1':sc,'oc/o1':old});await h.ctx.gravar('oc',{...old,_operacao:'recebimento',recebimentos:[{id:'r',itens:[{itemId:'i1',qtd:10,excedenteConfirmado:{pedido:5,recebidoAntes:0}}]}]},'A');const got=h.records.get('oc/o1');assert.equal(got.recebimentos[0].itens[0].qtd,10);assert.equal(h.ctx.saldoSolicitacao(sc,[got])[0].saldo,5);assert.equal(h.records.get('sc/s1').situacao,'em_compra');
 });
 await test('recebimento novo não usa unidade antiga após troca antes da entrega',async()=>{
  const atual={...oc,itens:[{...oc.itens[0],unid:'kg'}],versao:1};const h=servidor(nucleo,{'oc/o1':atual});await assert.rejects(()=>h.ctx.gravar('oc',{...oc,_operacao:'recebimento',recebimentos:[{id:'r',itens:[{itemId:'i1',qtd:4,unid:'un'}]}]},'A'),/unidade.*mudou/);assert.equal(h.records.get('oc/o1').recebimentos.length,0);
@@ -121,5 +121,40 @@ await test('referência ERP concorrente é preservada na nova tentativa de receb
  const atual={...oc,referenciasErp:[]};const h=servidor(nucleo,{'oc/o1':atual},'escritorio');const rpc=h.ctx.db.rpc;let mudou=false;
  h.ctx.db.rpc=async(name,p)=>{if(name==='compras_gravar_contexto'&&!mudou){mudou=true;h.records.set('oc/o1',{...atual,referenciasErp:[{id:'erp-nova'}]});}return rpc(name,p);};
  const r=await(await h.call({action:'salvarLote',itens:[{colecao:'oc',registro:{...atual,_operacao:'recebimento',recebimentos:[{id:'r1',itens:[{itemId:'i1',qtd:4}]}]}}]})).json();assert.equal(r.salvos.length,1);assert.deepEqual(h.records.get('oc/o1').referenciasErp,[{id:'erp-nova'}]);assert.equal(h.records.get('oc/o1').recebimentos.length,1);
+});
+
+await test('baixas simultâneas exigem confirmação do excedente sobre o saldo vigente',async()=>{
+  const h=servidor(nucleo,{'oc/o1':oc});
+  const receber=(id,qtd,aceite)=>h.ctx.gravar('oc',{id:'o1',_operacao:'recebimento',
+    recebimentos:[{id,itens:[{itemId:'i1',qtd,...(aceite && {excedenteConfirmado:aceite})}]}]},'Equipe');
+  const tentativas=await Promise.allSettled([receber('a',6),receber('b',6)]);
+  assert.equal(tentativas.filter(r=>r.status==='fulfilled').length,1);
+  assert.match(tentativas.find(r=>r.status==='rejected').reason.message,/excede o saldo/);
+  const gravados=h.records.get('oc/o1').recebimentos;
+  const faltante=gravados[0].id==='a'?'b':'a';
+  await assert.rejects(()=>receber(faltante,6,{pedido:10,recebidoAntes:0}),/confirme/);
+  assert.equal(h.records.get('oc/o1').recebimentos.length,1);
+  await receber(faltante,6,{pedido:10,recebidoAntes:6});
+  await receber(faltante,6,{pedido:10,recebidoAntes:6});
+  assert.equal(h.records.get('oc/o1').recebimentos.length,2);
+  assert.equal(h.ctx.totalRecebido(h.records.get('oc/o1'),'i1'),12);
+});
+
+await test('quadro inclui ativos antigos, textos importados e OCs por origem, preservando a projeção pública',async()=>{
+  const fonte={materialTexto:'Chapa branca × 2',status:'PARCIALMENTE RECEBIDO',solicitanteTexto:'Equipe',interno:'restrito'};
+  const base={'sc/s1':{id:'s1',codigo:'Histórico',criadoEm:'2020-01-01',planilhaCompras:fonte},
+    'sc/recente':{id:'recente',codigo:'Ativo',criadoEm:'2026-01-01',itens:[{id:'i',descricao:'Teste',qtd:2,unid:'un'}]},
+    'oc/ordem':{id:'ordem',codigo:'OC',situacao:'entregue',itens:[{origemScId:'recente',qtd:2,preco:87}]}};
+  for(let i=0;i<160;i++)base['sc/a'+i]={id:'a'+i,criadoEm:'2026-01-01',arquivadoAcompanhamento:{mes:'2026-01'}};
+  for(let i=0;i<151;i++)base['sc/b'+i]={id:'b'+i,criadoEm:'2025-01-01'};
+  const h=servidor(nucleo,base);
+  h.ctx.db.from=()=>({select(){return this;},eq(){return this;},maybeSingle:async()=>({data:null}),upsert:async()=>({})});
+  const resultado=await (await h.call({action:'andamento'})).json();
+  assert.equal(resultado.ok,true);assert.equal(resultado.pedidos.length,153);
+  const historico=resultado.pedidos.find(p=>p.codigo==='Histórico');
+  assert.equal(historico.materialTexto,fonte.materialTexto);assert.equal(historico.statusAcompanhamento,fonte.status);
+  assert.equal(historico.planilhaCompras,undefined);
+  const ativa=resultado.pedidos.find(p=>p.codigo==='Ativo');
+  assert.equal(ativa.compras.length,1);assert.equal(ativa.compras[0].itens,undefined);
 });
 console.log(`${n} regressões adicionais pós-v18 passaram`);

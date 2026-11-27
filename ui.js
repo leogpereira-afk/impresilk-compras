@@ -83,10 +83,21 @@ const fmt = {
   }
 };
 
-const hojeISO = () => {
-  const d = new Date();
-  return [d.getFullYear(), String(d.getMonth() + 1).padStart(2, '0'), String(d.getDate()).padStart(2, '0')].join('-');
-};
+const formatoDiaEmpresa = new Intl.DateTimeFormat('en-CA', {
+  timeZone: 'America/Sao_Paulo', year: 'numeric', month: '2-digit', day: '2-digit'
+});
+function dataFreteValida(data) {
+  if (typeof data !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(data)) return false;
+  const dia = new Date(data + 'T12:00:00Z');
+  return Number.isFinite(dia.getTime()) && dia.toISOString().slice(0,10) === data;
+}
+function dataEntregaLocal(em) {
+  if (!em) return '';
+  if (typeof em === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(em)) return dataFreteValida(em) ? em : '';
+  const instante = new Date(em);
+  return Number.isFinite(instante.getTime()) ? formatoDiaEmpresa.format(instante) : '';
+}
+const hojeISO = () => formatoDiaEmpresa.format(new Date());
 
 function diasAte(dataISO) {
   const texto = String(dataISO || '').slice(0, 10);
@@ -94,8 +105,7 @@ function diasAte(dataISO) {
   const [ano, mes, dia] = texto.split('-').map(Number);
   const alvo = new Date(Date.UTC(ano, mes - 1, dia));
   if (alvo.toISOString().slice(0, 10) !== texto) return null;
-  const hoje = new Date();
-  return Math.round((alvo.getTime() - Date.UTC(hoje.getFullYear(), hoje.getMonth(), hoje.getDate())) / 86400000);
+  return Math.round((alvo.getTime() - Date.parse(hojeISO() + 'T00:00:00Z')) / 86400000);
 }
 
 /* ── Período (ano/mês) ──────────────────────────────────────────────────────
@@ -111,8 +121,8 @@ const MESES = ['Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho',
 
 function periodoAtual() {
   if (!S.periodo) {
-    const h = new Date();
-    S.periodo = { ano: h.getFullYear(), mes: h.getMonth() + 1 };
+    const [ano, mes] = hojeISO().split('-').map(Number);
+    S.periodo = { ano, mes };
   }
   return S.periodo;
 }
@@ -120,10 +130,10 @@ function periodoAtual() {
 // Anos que existem nos dados, mais o ano corrente -- nunca uma lista fixa que
 // envelhece sozinha.
 function anosComDados() {
-  const anos = new Set([new Date().getFullYear()]);
+  const anos = new Set([Number(hojeISO().slice(0, 4))]);
   for (const c of ['sc', 'oc', 'cot']) {
     for (const r of lista(c)) {
-      const d = String(r.dataEmissao || r.criadoEm || '').slice(0, 4);
+      const d = dataDoRegistro(r).slice(0, 4);
       if (/^\d{4}$/.test(d)) anos.add(Number(d));
     }
   }
@@ -132,7 +142,7 @@ function anosComDados() {
 
 // A data que representa o registro: emissão quando existe (a ordem vale pela
 // data que foi emitida, não pela que foi digitada no sistema).
-const dataDoRegistro = (r) => String(r.dataEmissao || r.criadoEm || '').slice(0, 10);
+const dataDoRegistro = r => dataEntregaLocal(r.dataEmissao || r.criadoEm);
 
 function noPeriodo(r, per = periodoAtual()) {
   const d = dataDoRegistro(r);

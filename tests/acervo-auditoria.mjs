@@ -20,3 +20,57 @@ for(const [nome,teste] of [
  ['Remover arquivo e usar link não mantém anexo anterior',async()=>{iniciar();arquivo('A.pdf');await salvar();arquivo(null);modal.fundo.querySelector('[data-campo=link]').value='https://example.test/video';await salvar();assert.equal(salvos[0].arquivoId,'');assert.equal(salvos[0].arquivoNome,'');}]
 ]){await teste();checks++;console.log('✓ '+nome);}
 console.log(`${checks} verificações de identidade de anexos passaram`);
+
+w.obras=()=>[{id:'oficina',nome:'Oficina'}];w.cfgLista=()=>['Geral'];w.opcoesRede=()=>[];w.nomeObra=()=> 'Oficina';
+const arquivoTeste=nome=>new w.File(['conteúdo '+nome],nome,{type:'application/pdf'});
+const avisos=[];w.toast=(msg,tipo)=>avisos.push({msg,tipo});
+const envioCatalogo=()=>modal.opts.acoes.find(a=>a.texto==='Enviar').aoClicar(modal.fundo);
+const fichas=[];let falhaNoSegundo=true, falhaEmArquivo=true;uploads=[];
+w.subirArquivos=async(files,feito)=>{
+  const metas=[];
+  for(const file of files){
+    uploads.push(file.name);
+    if(file.name==='C.pdf' && falhaEmArquivo){falhaEmArquivo=false;continue;}
+    const meta={id:'anexo-'+file.name};
+    if(feito)await feito(meta,file);
+    metas.push(meta);
+  }
+  return metas;
+};
+w.salvar=(c,r)=>{
+  if(r.arquivoNome==='B.pdf' && falhaNoSegundo){falhaNoSegundo=false;throw new Error('sem espaço');}
+  fichas.push({c,r});return {...r,_pendente:true};
+};
+w.formularioCatalogo(['A.pdf','B.pdf','C.pdf'].map(arquivoTeste));
+const descricao=modal.fundo.querySelector('[data-campo=descricao]');descricao.value='Linha de teste';
+await envioCatalogo();
+assert.equal(modal.fundo.isConnected,true);
+assert.equal(descricao.value,'Linha de teste');
+assert.match(modal.fundo.querySelector('[role=alert]').textContent,/1 de 3.*sem espaço/);
+assert.equal(avisos.filter(a=>a.tipo==='bom').length,0);
+assert.deepEqual(fichas.map(x=>x.r.arquivoNome),['A.pdf']);
+await Promise.all([envioCatalogo(),envioCatalogo()]);
+assert.equal(modal.fundo.isConnected,false);
+assert.deepEqual(uploads,['A.pdf','B.pdf','C.pdf','C.pdf']);
+assert.deepEqual(fichas.map(x=>x.r.arquivoNome),['A.pdf','B.pdf','C.pdf']);
+assert.equal(avisos.filter(a=>a.tipo==='bom').length,1);
+
+for (const troca of [false,true]) {
+  w.editarDocumento(null);
+  const campo=modal.fundo.querySelector('[data-campo=nome]');campo.value='Manual de teste';
+  const input=modal.fundo.querySelector('#docArq');
+  const selecionar=nome=>Object.defineProperty(input,'files',{configurable:true,value:[arquivoTeste(nome)]});
+  selecionar('Manual.pdf');let primeira=true;uploads=[];
+  const gravacoes=[];
+  w.salvar=(_c,r)=>{if(primeira){primeira=false;throw new Error('fila indisponível');}gravacoes.push(r);return r;};
+  await salvar();
+  assert.equal(modal.fundo.isConnected,true);assert.equal(campo.value,'Manual de teste');
+  assert.match(modal.fundo.querySelector('[role=alert]').textContent,/fila indisponível/);
+  if(troca)selecionar('Novo.pdf');
+  await salvar();
+  assert.deepEqual(uploads,troca?['Manual.pdf','Novo.pdf']:['Manual.pdf']);
+  assert.equal(gravacoes.length,1);assert.equal(gravacoes[0].arquivoNome,troca?'Novo.pdf':'Manual.pdf');
+  assert.equal(modal.fundo.isConnected,false);
+}
+dom.window.close();
+console.log('Falha de upload, retentativa em lote, duplo clique e preservação do manual testados.');

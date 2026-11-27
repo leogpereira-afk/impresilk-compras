@@ -398,6 +398,7 @@ function lerProdutosSC(caixa, originais = []) {
 }
 
 function novaSolicitacaoInterna() {
+  const destinos = obras().filter(o => o.ativa !== false);
   let osConferida = null;
   const fundo = abrirModal({
     titulo: 'Nova solicitação',
@@ -408,7 +409,7 @@ function novaSolicitacaoInterna() {
         '<div class="campo"><button class="btn" id="scBuscarOS" type="button">Buscar O.S.</button></div>' +
       '</div><div id="scOsInfo" role="status"></div>' +
       '<div class="linha">' +
-        campo('Destino', seletor('obraId', obras()[0] && obras()[0].id, obras().map(o => ({v:o.id, t:o.nome})))) +
+        campo('Destino', seletor('obraId', destinos[0]?.id, destinos.map(o => ({v:o.id, t:o.nome})))) +
         campo('Setor', seletor('setor', '', cfgLista('setores'))) +
         campo('Precisa até', entrada('necessidadeEm', hojeISO(), {tipo:'date'})) +
       '</div><div class="linha">' + campoSolicitanteRH() +
@@ -423,6 +424,7 @@ function novaSolicitacaoInterna() {
         const solicitante = solicitanteRHSelecionado(form);
         if (!solicitante) { toast('Consulte o ID do RH e confirme o solicitante.', 'ruim'); return; }
         const d = lerCampos(form);
+        if (!obras().some(o => o.ativa !== false && o.id === d.obraId)) { toast('Escolha um destino ativo para esta solicitação.', 'ruim'); return; }
         const numero = String(d.osNumero || '').trim();
         if (numero && (!osConferida || numero !== String(osConferida.numero))) {
           form.querySelector('[data-campo=osNumero]').focus();
@@ -829,6 +831,10 @@ function idsSolicitacoesVinculoOS(tipo, registro) {
   return [...ids];
 }
 
+function referenciasOSDaCompra(o) {
+  return referenciasOrdem(o, lista('cot'), lista('sc', true));
+}
+
 function osParaDocumentoDerivado(cot) {
   if (!cot) return null;
   const ids = idsSolicitacoesVinculoOS('cot', cot);
@@ -892,6 +898,7 @@ TELAS.compras = function (el, args) {
   S.filtroOC = filtro;
   const filtradas = todas.filter((o) =>
     (!filtro.periodo || noPeriodo(o, filtro.periodo)) &&
+    (!filtro.somenteCompradas || !['rascunho', 'cancelada'].includes(o.situacao)) &&
     (!filtro.situacao || o.situacao === filtro.situacao) &&
     correspondeBuscaOC(o, filtro.busca));
   const somaAberta = todas.filter((o) => ['emitida', 'enviada', 'confirmada', 'transito', 'parcial'].includes(o.situacao))
@@ -901,7 +908,7 @@ TELAS.compras = function (el, args) {
     '<a class="btn primario" href="#/compras/nova">+ Nova ordem de compra</a>');
 
   el.innerHTML =
-    (filtro.periodo ? '<div class="aviso info">Ordens de ' + esc(rotuloPeriodo(filtro.periodo)) + ' <button class="btn" id="limparPeriodoOC">Ver todos os períodos</button></div>' : '') +
+    (filtro.periodo ? '<div class="aviso info">Ordens de ' + esc(rotuloPeriodo(filtro.periodo)) + (filtro.somenteCompradas ? ' · compradas' : '') + ' <button class="btn" id="limparPeriodoOC">Ver todos os períodos</button></div>' : '') +
     '<div class="filtros">' +
       campo('Buscar ordem, fornecedor, material ou O.S.', '<input type="search" id="oBusca" placeholder="Ex.: OC-0046, Matão, ACM…" value="' + esc(filtro.busca) + '">') +
       campo('Situação da ordem', '<select id="oSit"><option value="">Todas as situações</option>' +
@@ -933,7 +940,7 @@ TELAS.compras = function (el, args) {
   ligarRotulosRede(el);
   el.querySelectorAll('tr[data-id]').forEach((tr) => tr.addEventListener('click', (e) => { if (!e.target.closest('a')) irPara('compras/' + tr.dataset.id); }));
   el.querySelector('#limparFiltrosOC').onclick = () => { S.filtroOC = { situacao: '', busca: '' }; render(); };
-  document.getElementById('oSit').addEventListener('change', (e) => { filtro.situacao = e.target.value; render(); });
+  document.getElementById('oSit').addEventListener('change', (e) => { filtro.situacao = e.target.value; delete filtro.somenteCompradas; render(); });
   let t;
   document.getElementById('oBusca').addEventListener('input', (e) => {
     clearTimeout(t); const v = e.target.value;
@@ -943,7 +950,7 @@ TELAS.compras = function (el, args) {
     }, 400);
   });
   const limparPeriodo = el.querySelector('#limparPeriodoOC');
-  if (limparPeriodo) limparPeriodo.addEventListener('click', () => { delete S.filtroOC.periodo; render(); });
+  if (limparPeriodo) limparPeriodo.addEventListener('click', () => { delete S.filtroOC.periodo; delete S.filtroOC.somenteCompradas; render(); });
 };
 
 function fornecedorMubiAtivo(f){return !!f&&String(f.origemMubi||'').trim()!==''&&f.ativo!==false&&f.ativoNoErp!==false&&!f.apagadoEm;}
@@ -2387,14 +2394,21 @@ function telaReceberOC(o, apenasItemId) {
         if (invalidos.length) { erro.textContent = 'As quantidades não podem ser negativas ou inválidas.'; erro.hidden = false; invalidos[0].focus(); return; }
         if (!recebidos.length) { erro.textContent = 'Informe ao menos uma quantidade que chegou. Nenhum recebimento foi registrado.'; erro.hidden = false; fundo.querySelector('[data-rec]')?.focus(); return; }
 
-        // Chegou mais do que foi pedido? Pode ser erro de digitação — confirma.
-        const excesso = recebidos.filter((r) => {
-          const item = (o.itens || []).find((x) => x.id === r.itemId) || {};
-          return r.qtd + jaRecebido(o, r.itemId) > (Number(item.qtd) || 0) + 0.001;
-        });
-        if (excesso.length && !await confirmar(
-          excesso.map((r) => r.descricao + ': ' + fmt.numero(r.qtd + jaRecebido(o, r.itemId)) + ' de ' +
-            fmt.numero(((o.itens || []).find((x) => x.id === r.itemId) || {}).qtd)).join(' · ') +
+        const base = achar('oc', o.id) || o;
+        const excesso = [];
+        for (const r of recebidos) {
+          const item = (base.itens || []).find(i => i.id === r.itemId);
+          if (!item || item.unid !== r.unid) {
+            erro.textContent = 'O item mudou. Reabra a ordem antes de confirmar o recebimento.';
+            erro.hidden = false; return;
+          }
+          const recebidoAntes = jaRecebido(base, r.itemId);
+          if (recebidoAntes + r.qtd > item.qtd + 0.001) {
+            r.excedenteConfirmado = { pedido: item.qtd, recebidoAntes };
+            excesso.push(r.descricao + ': ' + fmt.numero(recebidoAntes + r.qtd) + ' de ' + fmt.numero(item.qtd));
+          }
+        }
+        if (excesso.length && !await confirmar(excesso.join(' · ') +
           '. Chegou mais do que foi pedido. Confirma assim mesmo?', { titulo: 'Confere a quantidade', ok: 'Confirmar' })) return;
 
         if (enviandoFotos.tem) { toast('Espere as fotos terminarem de subir', 'ruim'); return; }
@@ -2406,11 +2420,6 @@ function telaReceberOC(o, apenasItemId) {
           // Foto que não subiu fica anotada aqui para ser anexada depois.
           fotosPendentes: fotosPendentes.length
         };
-        // RELÊ a ordem antes de gravar. Este modal fica minutos aberto esperando
-        // foto subir no 4G da empresa: gravar o retrato de quando ele abriu desfazia
-        // a correção que o escritório fez no meio do caminho — e chegava a
-        // ressuscitar uma compra cancelada.
-        const base = achar('oc', o.id) || o;
         const recebimentos = [...(base.recebimentos || []), reg];
         // Completo quando todo item bateu a quantidade pedida.
         const completo = (base.itens || []).every((i) => {

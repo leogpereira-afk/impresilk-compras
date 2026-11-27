@@ -74,3 +74,8 @@ jobs:
           node tests/baixas-parciais.mjs
           node tests/solicitacao-cadastro.mjs
           node tests/solicitante-rh.mjs
+          node tests/origens-em-uso.mjs
+          node tests/aprovacao-proposta.mjs
+          node tests/quadro-e-indicadores.mjs
+          node tests/solicitacao-publica-envio.mjs
+          node tests/recuperacao-backup.mjs

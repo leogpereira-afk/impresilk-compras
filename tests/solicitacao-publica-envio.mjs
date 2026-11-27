@@ -1,0 +1,18 @@
+import assert from 'node:assert/strict';
+import { servidor } from './backend-auditoria.mjs';
+const h = servidor('supabase/functions/compras-nucleo/index.ts');
+const chaveEnvio = crypto.randomUUID();
+const registro = { solicitante: { nome: 'Solicitante fictício' }, itens: [{ descricao:'Teste', unid:'un', qtd:1 }] };
+const enviar = (r, chave = chaveEnvio) => h.call({ action:'novaSolicitacao', registro:r, chaveEnvio:chave });
+const respostas = await Promise.all([enviar(registro), enviar(registro)]);
+assert.ok(respostas.every(r => r.status === 200));
+const codigos = await Promise.all(respostas.map(r => r.json()));
+assert.equal(codigos[0].id, codigos[1].id);
+assert.equal(h.records.size, 1);
+assert.equal(h.records.get('sc/'+codigos[0].id).historico.length, 1);
+assert.equal((await enviar({ ...registro, setor:'Outro' })).status, 409);
+assert.equal((await enviar({ ...registro, itens:Array(41).fill(registro.itens[0]) }, crypto.randomUUID())).status, 400);
+assert.equal(h.records.size, 1);
+assert.equal((await enviar({ ...registro, itens:Array(40).fill(registro.itens[0]) }, crypto.randomUUID())).status, 200);
+assert.equal([...h.records.values()].at(-1).itens.length, 40);
+console.log('O mesmo envio cria uma SC, o limite de 40 mantém todos os materiais e 41 é recusado por inteiro.');

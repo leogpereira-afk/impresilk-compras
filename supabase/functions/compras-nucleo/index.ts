@@ -1,4 +1,5 @@
-import { validarDocumento, totalRecebido, situacaoSolicitacao, ordemDaSolicitacao, validarCompromissos, podeArquivarSC, baseConferenciaSC, impedimentoStatusSC, situacaoDoStatusPlanilha } from "../_shared/integridade.ts";
+import { validarDocumento, totalRecebido, situacaoSolicitacao, ordemDaSolicitacao, validarRetiradaOrigem, validarCompromissos, podeArquivarSC, baseConferenciaSC, impedimentoStatusSC, situacaoDoStatusPlanilha } from "../_shared/integridade.ts";
+import { referenciasOrdem, referenciaCurta } from "../_shared/os-ordem.js";
 import { consultarVendedoresPublicos } from "../_shared/vendedores.ts";
 import { validarRede, ErroRede } from "../_shared/rede.ts";
 // ============================================================================
@@ -32,7 +33,7 @@ import {
   filtrarLeitura, identificarPorCracha, perfilDe, type Quem,
 } from "../_shared/acesso.ts";
 import {
-  db, agora, idNovo, tokenCurto, lerUm, gravarUm, lerTudo, apagarDeVez,
+  db, agora, idNovo, tokenCurto, lerUm, lerTudo, apagarDeVez,
   lerCfgBruta, gravarCfg, proximoNumero, guardarIndiceNumero, lerNumeracao,
   definirNumeracao, registrarLog, lerLog, gravarBackup, apagarArquivo,
   marcarMudanca, atualizarRegistro, atualizarNegocio,
@@ -310,8 +311,101 @@ function mesDaSolicitacao(sc: any): string {
   return partes.find(p => p.type === "year")?.value + "-" + partes.find(p => p.type === "month")?.value;
 }
 
+// Somente os campos vistos durante a decisão chegam do cliente. Os registros
+// gravados são reconstruídos com os dados do servidor, inclusive após disputa.
+function mesmoJson(a: any, b: any): boolean {
+  if (a === b) return true;
+  if (!a || !b || typeof a !== "object" || typeof b !== "object" || Array.isArray(a) !== Array.isArray(b)) return false;
+  const chaves = Object.keys(a);
+  return chaves.length === Object.keys(b).length && chaves.every(k => Object.hasOwn(b,k) && mesmoJson(a[k],b[k]));
+}
+
+async function aprovarProposta(body: any, por: string) {
+  const { id, fornecedorId, revisao } = body;
+  const motivo = txt(body.motivo, 1000);
+  if (!idValidoAcompanhamento(id) || !idValidoAcompanhamento(fornecedorId) || !revisao) throw new ErroRede("Confira a cotação e a proposta antes de aprovar.");
+  for (let tentativa = 0; tentativa < 8; tentativa++) {
+    const { data, error } = await db.rpc("compras_ler_contexto");
+    if (error || !data?.hash || !Array.isArray(data.registros)) throw new Error("Não foi possível conferir a cotação e seu saldo.");
+    const contexto = data.registros;
+    const cot = contexto.find((r: any) => r._col === "cot" && r.id === id);
+    if (!cot || cot.apagadoEm) throw new ErroRede("Cotação indisponível.");
+    const alvo = "cot-" + id;
+    const existente = contexto.find((r: any) => r._col === "oc" && (r.cotacaoId === id || r.id === alvo));
+    const f = (cot.fornecedores || []).find((r: any) => r.id === fornecedorId);
+    if (cot.situacao === "aprovada" && f?.escolhido && existente && existente.id === cot.ocId && !existente.apagadoEm) {
+      return { ok:true, ocId:existente.id, jaAprovada:true };
+    }
+    if (cot.situacao !== "aberta" || cot.ocId || existente) throw new ErroConferencia("A cotação já foi decidida ou tem uma ordem vinculada. Atualize para conferir.",409);
+    const propostas = (cot.fornecedores || []).map(({token: _token, ...restante}: any) => restante);
+    if (!mesmoJson(cot.itens,revisao.itens) || !mesmoJson(propostas,revisao.fornecedores)) {
+      throw new ErroConferencia("A proposta mudou. Confira novamente os preços, o frete e as condições antes de aprovar.",409);
+    }
+    if (!f?.respondidoEm) throw new ErroRede("O fornecedor ainda não respondeu.");
+    const cotados = cot.itens.filter((i: any) => Number(f.precos?.[i.id]) > 0);
+    if (!cotados.length) throw new ErroRede("A proposta não tem itens com preço.");
+    const pendentes = cot.itens.filter((i: any) => !(Number(f.precos?.[i.id]) > 0)).map((i:any) => i.id);
+    const total = (forn: any) => cot.itens.reduce((s:number,i:any) => s + i.qtd * (forn.precos?.[i.id] || 0), Number(forn.frete) || 0);
+    const menor = propostas.some((p: any) => p.respondidoEm && cot.itens.every((i:any) => p.precos?.[i.id] > 0) && total(p) < total(f) - 0.005);
+    if (!motivo && (pendentes.length || menor)) throw new ErroRede("Informe o motivo da escolha desta proposta.");
+    const cadastro = (f.fornecedorId && await lerUm("forn",f.fornecedorId)) || {};
+    const em = agora();
+    const evento = (o_que: string) => ({id:idNovo(), em, por, o_que});
+    const origens = new Set<string>();
+    const anteriores = new Set<string>();
+    let origem = cot;
+    while (origem && !anteriores.has(origem.id)) {
+      anteriores.add(origem.id);
+      for (const sid of solicitacoesVinculadas("cot",origem,contexto)) origens.add(sid);
+      origem = contexto.find((r:any) => r._col === "cot" && !r.apagadoEm && r.id === origem.cotacaoOrigemId);
+    }
+    const scs = [...origens].map(sid => contexto.find((r:any) => r._col === "sc" && r.id === sid));
+    if (scs.some(sc => !sc || sc.apagadoEm)) throw new ErroRede("Confira a solicitação de origem na lixeira antes de aprovar a compra.");
+    const primeira = scs[0]?.os;
+    const os = scs.some(sc => sc.vinculoOSAcompanhamento)
+      ? (primeira?.numero && scs.every(sc => String(sc.os?.numero) === String(primeira.numero)) ? primeira : null) : cot.os || null;
+    const oc: any = {
+      id:alvo, cotacaoId:id, scIds:cot.scIds || [], situacao:"rascunho", obraId:cot.obraId, obra:cot.obra, os,
+      fornecedorId:f.fornecedorId || "", fornecedor:{nome:cadastro.nome || f.nome, telefone:f.telefone || cadastro.telefone || "",
+        contato:f.contato || cadastro.contato || "", email:f.email || cadastro.email || "", cnpj:cadastro.cnpj || f.cnpj || "",
+        ie:cadastro.ie || "", endereco:cadastro.endereco || "", origemMubi:cadastro.origemMubi || ""}, dadosBancarios:cadastro.banco || "",
+      itens:cotados.map((i:any) => ({id:i.id, origemScId:i.origemScId || (cot.scIds?.length === 1 ? cot.scIds[0] : ""),
+        origemScItemId:i.origemScItemId || i.id, materialId:i.materialId, descricao:i.descricao, unid:i.unid, qtd:i.qtd,
+        nomeFornecedor:f.itensFornecedor?.[i.id]?.nome || "", codigoFornecedor:f.itensFornecedor?.[i.id]?.codigo || "", preco:f.precos[i.id]})),
+      frete:Number(f.frete) || 0, prazoEntrega:f.prazoEntrega || "", condicaoPagamento:f.condicaoPagamento || "", validadeProposta:f.validade || "",
+      dataEmissao:new Intl.DateTimeFormat("en-CA",{timeZone:"America/Sao_Paulo"}).format(new Date(em)),
+      ipiPerc:0, icmsPerc:0, seguro:0, desconto:0, versao:1, tokenPublico:tokenCurto(), criadoEm:em, criadoPor:por, atualizadoEm:em, atualizadoPor:por,
+      historico:[evento("Gerada da cotação " + (cot.codigo || "") + " — " + f.nome + (motivo ? " (" + motivo + ")" : ""))],
+    };
+    const aprovada = {...cot, situacao:"aprovada", ocId:alvo, itensPendentes:pendentes, atualizadoEm:em, atualizadoPor:por,
+      fornecedores:cot.fornecedores.map((p:any) => ({...p, escolhido:p.id === fornecedorId, ...(p.id === fornecedorId ? {motivo} : {})})),
+      historico:[...(cot.historico || []), evento("Escolhido " + f.nome + " por " + total(f).toLocaleString("pt-BR",{style:"currency",currency:"BRL"}) + (motivo ? " · " + motivo : ""))]};
+    delete aprovada._col;
+    validarDocumento("oc",oc,null);
+    validarDocumento("cot",aprovada,cot);
+    validarCompromissos("oc",oc,null,contexto);
+    const ordens = [...contexto.filter((r:any) => r._col === "oc"),oc];
+    const cotacoes = [...contexto.filter((r:any) => r._col === "cot" && r.id !== id),aprovada];
+    const vinculadas = scs.filter(sc => ordemDaSolicitacao(sc,oc) || (cot.scIds || []).includes(sc.id)).map(sc => {
+      const nova = {...sc, ocIds:[...new Set([...(sc.ocIds || []),alvo])], atualizadoEm:em, atualizadoPor:por,
+        historico:[...(sc.historico || []),evento("Cotação fechada com " + f.nome + " — virou ordem de compra")]};
+      delete nova._col;
+      nova.situacao = situacaoSolicitacao(nova,ordens,cotacoes);
+      revalidarAcompanhamento(nova,ordens,cotacoes,por);
+      return nova;
+    });
+    const resposta = await db.rpc("compras_aprovar_proposta",{p_contexto_hash:data.hash, p_cot:aprovada, p_oc:oc, p_scs:vinculadas});
+    if (resposta.error) throw new Error("Falha ao confirmar a aprovação: " + resposta.error.message);
+    if (resposta.data === null) continue;
+    if (resposta.data?.id !== alvo) throw new Error("O servidor não confirmou a ordem da cotação.");
+    await marcarMudanca(["cot","oc","sc"]);
+    return {ok:true, ocId:alvo};
+  }
+  throw new ErroConferencia("O saldo ou a proposta mudou durante a aprovação. Atualize e confira antes de continuar.",409);
+}
+
 /* ── Gravação: onde mora a inteligência do sistema ─────────────────────────── */
-async function gravar(col: string, registro: any, por: string, quem?: Quem | null): Promise<any> {
+async function gravar(col: string, registro: any, por: string, quem?: Quem | null, assinaturaEnvio?: string): Promise<any> {
   if (!Object.hasOwn(COLECOES, col)) throw new ErroRede("Coleção desconhecida: " + col);
   const id = registro.id || idNovo();
   const original = { ...registro };
@@ -321,13 +415,25 @@ async function gravar(col: string, registro: any, por: string, quem?: Quem | nul
   const versaoBase = original._versaoBase;
   delete original._operacao;
   delete original._versaoBase;
-  if (col === "oc") delete original.versao;
+  if (col === "oc") { delete original.versao; delete original.osNaEmissao; delete original.osItensNaEmissao; }
   let numeroReservado: number | undefined;
   let solicitacoesAfetadas: string[] = [];
   const atualizar = ["sc", "oc", "cot"].includes(col) ? atualizarNegocio : atualizarRegistro;
   const salvo = await atualizar(col, id, async (antigo, contexto: any[] = []) => {
     const lerRelacionado = async (c: string, chave: string) => contexto.find(r => r._col === c && r.id === chave) || null;
+    if (assinaturaEnvio && antigo) {
+      if (antigo.assinaturaEnvio !== assinaturaEnvio) throw new ErroConferencia("Este envio já foi registrado com outros dados. Confira o pedido anterior antes de iniciar outro.", 409);
+      return null;
+    }
     let entrada = { ...original };
+    delete entrada.assinaturaEnvio;
+    if (assinaturaEnvio) entrada.assinaturaEnvio = assinaturaEnvio;
+    if (["sc", "cot", "oc"].includes(col)) {
+      if (antigo?.apagadoEm) throw new ErroRede("Este documento está na lixeira. Restaure-o antes de editar.");
+      if (entrada.apagadoEm) throw new ErroRede("Use a ação de lixeira para retirar um documento.");
+      delete entrada.apagadoEm;
+      delete entrada.apagadoPor;
+    }
     if (col === "oc" && operacao === "recebimento") {
       if (!antigo || ["rascunho", "cancelada"].includes(antigo.situacao)) throw new ErroRede("A ordem precisa estar emitida para registrar recebimentos.");
       entrada = { id };
@@ -379,6 +485,18 @@ async function gravar(col: string, registro: any, por: string, quem?: Quem | nul
     if (col === "sc" && antigo && ["recusada", "cancelada"].includes(antigo.situacao) && novo.situacao !== antigo.situacao) {
       throw new ErroRede("Esta solicitação foi encerrada enquanto o pedido estava aberto. Atualize o acompanhamento.");
     }
+    if (col === "sc" && quem) {
+      // A fila antiga manda a SC mesmo quando a ordem e a aprovação já foram
+      // recusadas. Recusar o patch inteiro também evita um histórico de compra falsa.
+      const anteriores = new Set(antigo?.ocIds || []);
+      for (const oid of (registro.ocIds || [])) {
+        if (typeof oid !== "string" || !oid.startsWith("cot-") || anteriores.has(oid)) continue;
+        const ordem = await lerRelacionado("oc",oid);
+        if (!ordem || ordem.apagadoEm || "cot-" + ordem.cotacaoId !== oid || !ordemDaSolicitacao(novo,ordem)) {
+          throw new ErroRede("A ordem da cotação ainda não foi confirmada para esta solicitação. Atualize e confira o vínculo.");
+        }
+      }
+    }
     if (col === "sc" && quem && (antigo?.solicitante?.idPessoa || novo.solicitante?.idPessoa ||
         antigo?.versaoSolicitacao === 2 || novo.versaoSolicitacao === 2)) {
       // Compras em aparelhos antigos sem ID e sem versão continuam no formato
@@ -408,6 +526,16 @@ async function gravar(col: string, registro: any, por: string, quem?: Quem | nul
       }
     }
 
+    // Requisições autenticadas vindas da fila de uma versão anterior podem ainda
+    // tentar gravar a ordem e a proposta separadamente.
+    if (quem && ((col === "oc" && novo.cotacaoId && !antigo) ||
+        (col === "cot" && antigo?.situacao !== "aprovada" && novo.situacao === "aprovada"))) {
+      throw new ErroRede("Atualize o aplicativo e confirme a proposta em Cotações para gerar a ordem.");
+    }
+    if (col === "cot" && antigo?.situacao === "aprovada" &&
+        (novo.situacao !== "aprovada" || !mesmoJson(novo.itens,antigo.itens) || !mesmoJson(novo.fornecedores,antigo.fornecedores))) {
+      throw new ErroRede("A proposta já foi aprovada. Sua composição e a escolha estão encerradas.");
+    }
     if (col === "oc" && antigo?.cotacaoId && antigo.cotacaoId !== novo.cotacaoId) throw new ErroRede("A cotação de origem de uma ordem existente não pode ser trocada.");
     if (col === "oc" && novo.cotacaoId) {
       const cotacao = await lerRelacionado("cot", novo.cotacaoId);
@@ -434,6 +562,14 @@ async function gravar(col: string, registro: any, por: string, quem?: Quem | nul
       if ((f.fornecedorId || f.cnpj || f.nome || "") !== (ordem.fornecedorId || ordem.fornecedor?.cnpj || ordem.fornecedor?.nome || "")) throw new ErroRede("Outro fornecedor já foi escolhido nesta compra. Atualize a cotação para conferir.");
       if (antigo?.situacao === "aprovada" && (antigo.ocId !== novo.ocId ||
           (antigo.fornecedores || []).find((f: any) => f.escolhido)?.id !== f.id)) throw new ErroRede("A proposta vencedora já foi confirmada. Revise a compra existente.");
+    }
+    if (col === "oc" && novo.situacao !== "rascunho" && !Object.hasOwn(novo,"osNaEmissao")) {
+      // A via já emitida conserva o cabeçalho que existia antes de uma edição.
+      novo.osNaEmissao = referenciaCurta(antigo && antigo.situacao !== "rascunho" ? antigo.os : novo.os);
+      if ((!antigo || antigo.situacao === "rascunho") && novo.situacao !== "cancelada") {
+        const refs = referenciasOrdem(novo, contexto.filter(r => r._col === "cot"), contexto.filter(r => r._col === "sc"));
+        novo.osItensNaEmissao = (novo.itens || []).map((i: any, n: number) => ({itemId:i.id, os:refs.porItem[n]}));
+      }
     }
     validarDocumento(col, novo, antigo);
     await validarRede(col, novo, antigo, lerUm);
@@ -478,7 +614,7 @@ async function gravar(col: string, registro: any, por: string, quem?: Quem | nul
       numeroReservado ??= await proximoNumero(col);
       novo.numero = numeroReservado;
       novo.codigo = pre + "-" + String(novo.numero).padStart(4, "0");
-      try { await guardarIndiceNumero(col, novo.numero, id); } catch { /* índice é atalho */ }
+
     }
     if (pre && !novo.codigo && novo.numero) novo.codigo = pre + "-" + String(novo.numero).padStart(4, "0");
     if (col === "oc" && !novo.tokenPublico) novo.tokenPublico = tokenCurto();
@@ -494,6 +630,9 @@ async function gravar(col: string, registro: any, por: string, quem?: Quem | nul
     solicitacoesAfetadas = solicitacoesVinculadas(col, novo, contexto, antigo);
     return novo;
   });
+  if (numeroReservado !== undefined && salvo.numero === numeroReservado) {
+    try { await guardarIndiceNumero(col, numeroReservado, id); } catch { /* índice é atalho */ }
+  }
   await marcarMudanca(col);
   await atualizarSolicitacoes(solicitacoesAfetadas, por);
   return { ...salvo, _col: col };
@@ -523,7 +662,8 @@ const txt = (v: unknown, max?: number) => String(v == null ? "" : v).slice(0, ma
 const num = (v: unknown) => { const n = parseFloat(String(v).replace(",", ".")); return isFinite(n) ? n : 0; };
 
 function limparSolicitacao(r: any) {
-  const itens = (Array.isArray(r.itens) ? r.itens : []).slice(0, 40).map((it: any, i: number) => ({
+  if (Array.isArray(r.itens) && r.itens.length > 40) throw new ErroRede("Inclua até 40 materiais por solicitação.");
+  const itens = (Array.isArray(r.itens) ? r.itens : []).map((it: any, i: number) => ({
     id: it.id || idNovo(), n: i + 1,
     descricao: txt(it.descricao, 300),
     unid: txt(it.unid, 10),
@@ -575,7 +715,7 @@ Deno.serve(async (req) => {
   const cfg = await lerCfg();
 
   // Identidade: o crachá da Central de Acessos no header Authorization.
-  const ESCRITAS = ["arquivarAcompanhamento", "restaurarAcompanhamento", "alterarStatusAcompanhamento", "vincularOSAcompanhamento", "salvarLote", "apagar", "esvaziarLixeira", "reiniciarNumeracao", "restaurarItem", "salvarCfg", "restaurar"];
+  const ESCRITAS = ["aprovarProposta", "arquivarAcompanhamento", "restaurarAcompanhamento", "alterarStatusAcompanhamento", "vincularOSAcompanhamento", "salvarLote", "apagar", "esvaziarLixeira", "reiniciarNumeracao", "restaurarItem", "salvarCfg", "restaurar"];
   const quem: Quem | null = await identificarPorCracha(req, ESCRITAS.includes(action));
   const autenticado = !!quem;
   // Nome que vai para o histórico: se o acesso é próprio, o nome do cadastro
@@ -905,6 +1045,7 @@ Deno.serve(async (req) => {
           const evento = { id: idNovo(), em, por, porId: quem!.id, evento: "vinculoOSAcompanhamento", de: anterior, para: numero,
             o_que: anterior && anterior !== numero ? "O.S. alterada de " + anterior + " para " + numero : "O.S. " + numero + " conferida no PCP e vinculada" };
           const novo = { ...atual, os, vinculoOSAcompanhamento, historico: unirPorId(atual.historico, [evento]), atualizadoEm: em, atualizadoPor: por };
+          if (tipo === "oc" && atual.situacao !== "rascunho" && !Object.hasOwn(atual,"osNaEmissao")) novo.osNaEmissao = referenciaCurta(atual.os);
           if (Object.hasOwn(atual, "osNumero")) novo.osNumero = numero;
           if (tipo === "oc") novo.versao = (atual.versao || 0) + 1;
           return novo;
@@ -940,6 +1081,9 @@ Deno.serve(async (req) => {
       // recebimento e a solicitação no mesmo lote, e barrar tudo por causa de
       // um item fazia o app descartar o recebimento junto — trabalho de uma
       // manhã inteira sumindo por causa de uma linha proibida.
+      case "aprovarProposta":
+        return json(await aprovarProposta(body,por));
+
       case "salvarLote": {
         const itens = Array.isArray(body.itens) ? body.itens : [];
         if (!itens.length) return json({ ok: true, salvos: [] });
@@ -967,10 +1111,11 @@ Deno.serve(async (req) => {
         if (!r) return json({ ok: true });
         if (!Object.hasOwn(COLECOES, colecao)) return json({ error: "Coleção inválida" }, 400);
         let solicitacoesAfetadas: string[] = [];
-        const atualizar = ["oc", "cot"].includes(colecao) ? atualizarNegocio : atualizarRegistro;
+        const atualizar = ["sc", "oc", "cot"].includes(colecao) ? atualizarNegocio : atualizarRegistro;
         await atualizar(colecao, id, (atual, contexto: any[] = []) => {
           if (colecao === "sc" && atual?.origem === "planilha de compras") throw new ErroRede("Use Arquivados para retirar o pedido histórico da tela.");
           if (colecao === "oc" && atual?.recebimentos?.length) throw new ErroRede("Esta ordem já recebeu materiais. Use Encerrar com falta para preservar o recebido.");
+          validarRetiradaOrigem(colecao, atual, contexto, true);
           solicitacoesAfetadas = solicitacoesVinculadas(colecao, atual, contexto);
           return atual ? ({ ...atual, apagadoEm: agora(), apagadoPor: por }) : null;
         });
@@ -1039,6 +1184,14 @@ Deno.serve(async (req) => {
       // ── PÚBLICO: a equipe pede material sem senha ───────────────────────────
       case "novaSolicitacao": {
         const limpo: any = limparSolicitacao(body.registro || {});
+        let assinatura: string | undefined;
+        if (body.chaveEnvio !== undefined) {
+          if (typeof body.chaveEnvio !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(body.chaveEnvio)) throw new ErroRede("Identificação de envio inválida. Reabra o formulário.");
+          const conteudo = { ...limpo, itens: limpo.itens.map(({id, ...item}: any) => item) };
+          const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(conteudo)));
+          assinatura = Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2,"0")).join("");
+          limpo.id = "link-" + body.chaveEnvio.toLowerCase();
+        }
         if(limpo.solicitante.vendedorMubiId){
           const lista=await consultarVendedoresPublicos(),v=lista.vendedores.find(x=>x.id===limpo.solicitante.vendedorMubiId);
           if(!v)return json({ok:false,error:"Vendedor não disponível. Atualize a lista e selecione novamente."},400);
@@ -1049,7 +1202,7 @@ Deno.serve(async (req) => {
         if (!limpo.itens.length) return json({ ok: false, error: "Inclua pelo menos um item" }, 400);
         const autor = limpo.solicitante.nome;
         limpo.historico = [{ id: idNovo(), em: agora(), por: autor, o_que: "Solicitação registrada pelo link público" }];
-        const salvo = await gravar("sc", limpo, autor);
+        const salvo = await gravar("sc", limpo, autor, null, assinatura);
         await registrarLog({ acao: "nova solicitação", por: autor, codigo: salvo.codigo, obra: salvo.obra });
         return json({ ok: true, codigo: salvo.codigo, id: salvo.id, numero: salvo.numero });
       }
@@ -1061,7 +1214,7 @@ Deno.serve(async (req) => {
       case "andamento": {
         // Cache de 60s: sem ele, cada abertura varre a base inteira — e esta é
         // uma rota aberta, que pode ser chamada em rajada.
-        const { data: cacheLinha } = await db.from("compras_meta").select("valor").eq("chave", "andamento_cache").maybeSingle();
+        const { data: cacheLinha } = await db.from("compras_meta").select("valor").eq("chave", "andamento_ativos_v2").maybeSingle();
         const cache = cacheLinha?.valor as any;
         if (cache && cache.em && (Date.now() - new Date(cache.em).getTime()) < 60000) {
           return json({ ok: true, em: cache.em, pedidos: cache.pedidos, doCache: true });
@@ -1069,27 +1222,30 @@ Deno.serve(async (req) => {
 
         const todos = await lerTudo(["sc", "oc"], NOMES_COLECOES);
         const ocs = todos.filter((x: any) => x._col === "oc" && !x.apagadoEm);
-        const porId = new Map(ocs.map((o: any) => [o.id, o]));
         const pedidos = todos
-          .filter((x: any) => x._col === "sc" && !x.apagadoEm)
+          .filter((x: any) => x._col === "sc" && !x.apagadoEm && !x.arquivadoAcompanhamento)
           .sort((a: any, b: any) => String(b.criadoEm || "").localeCompare(String(a.criadoEm || "")))
-          .slice(0, 150)
-          .map((s: any) => ({
-            codigo: s.codigo, situacao: s.situacao, obra: s.obra, setor: s.setor, urgencia: s.urgencia,
-            quem: (s.solicitante && s.solicitante.nome) || "—",
-            criadoEm: s.criadoEm, necessidadeEm: s.necessidadeEm, motivoRecusa: s.motivoRecusa,
-            itens: (s.itens || []).map((i: any) => ({ descricao: i.descricao, qtd: i.qtd, unid: i.unid })),
-            compras: (s.ocIds || []).map((id: string) => porId.get(id)).filter(Boolean).map((o: any) => ({
-              codigo: o.codigo, situacao: o.situacao,
-              fornecedor: (o.fornecedor && o.fornecedor.nome) || "",
-              entregaPrevista: o.entregaPrevista, recebidoEm: o.recebidoEm,
-            })),
-            historico: (s.historico || []).slice(-6).map((x: any) => ({ em: x.em, por: x.por, o_que: x.o_que })),
-          }));
-
+          .map((s: any) => {
+            const compras = ocs.filter((o: any) => ordemDaSolicitacao(s, o));
+            const fonte = s.planilhaCompras;
+            return {
+              codigo: s.codigo, situacao: s.situacao, obra: s.obra, setor: s.setor, urgencia: s.urgencia,
+              quem: s.solicitante?.nome || fonte?.solicitanteTexto || "—",
+              criadoEm: s.criadoEm, necessidadeEm: s.necessidadeEm, motivoRecusa: s.motivoRecusa,
+              statusAcompanhamento: s.conferenciaAcompanhamento?.status ?? (!compras.length ? fonte?.status : undefined),
+              materialTexto: fonte?.materialTexto || undefined,
+              itens: (s.itens || []).map((i: any) => ({ descricao: i.descricao, qtd: i.qtd, unid: i.unid })),
+              compras: compras.map((o: any) => ({
+                codigo: o.codigo, situacao: o.situacao,
+                fornecedor: o.fornecedor?.nome || "",
+                entregaPrevista: o.entregaPrevista, recebidoEm: o.recebidoEm,
+              })),
+              historico: (s.historico || []).slice(-6).map((x: any) => ({ em: x.em, por: x.por, o_que: x.o_que })),
+            };
+          });
         const em = agora();
         try {
-          await db.from("compras_meta").upsert({ chave: "andamento_cache", valor: { em, pedidos }, atualizado_em: em });
+          await db.from("compras_meta").upsert({ chave: "andamento_ativos_v2", valor: { em, pedidos }, atualizado_em: em });
         } catch { /* sem cache, só fica mais lento */ }
         return json({ ok: true, em, pedidos });
       }
@@ -1110,12 +1266,25 @@ Deno.serve(async (req) => {
         const campos = ["id", "codigo", "situacao", "obra", "os", "dataEmissao", "entregaPrevista", "fornecedor",
           "localEntrega", "prazoEntrega", "validadeProposta", "modalidade", "condicaoPagamento",
           "formaPagamento", "dadosBancarios", "garantia", "notaFiscalObrigatoria", "itens",
-          "ipiPerc", "icmsPerc", "frete", "seguro", "desconto", "total", "totalLiquido", "observacoes"];
+          "ipiPerc", "icmsPerc", "temDifal", "difalValor", "frete", "seguro", "desconto", "total", "totalLiquido", "observacoes"];
         const enxuto: any = {};
         for (const c of campos) if (r[c] !== undefined) enxuto[c] = r[c];
 
+        // Só números e clientes vinculados às linhas desta OC saem no link.
+        // Sem ID direto em uma linha antiga, considere também as ligações reversas.
+        let scs: any[], cots: any[] = [];
+        if (r.itens?.length && r.itens.every((i: any) => i.origemScId)) {
+          const ids = [...new Set<string>(r.itens.map((i: any) => i.origemScId))];
+          scs = (await Promise.all(ids.map(sid => lerUm("sc",sid)))).filter(Boolean);
+        } else {
+          const registros = await lerTudo(["sc","cot"], ["sc","cot"]);
+          scs = registros.filter(s => s._col === "sc");
+          cots = registros.filter(c => c._col === "cot");
+        }
+        enxuto.os = referenciaCurta(r.os);
+        const referenciasOS = referenciasOrdem(r,cots,scs);
         const publico = { empresa: cfg.empresa, assinaturas: cfg.assinaturas, clausulasOC: cfg.clausulasOC };
-        return json({ ok: true, registro: enxuto, cfg: publico });
+        return json({ ok: true, registro: enxuto, referenciasOS, cfg: publico });
       }
 
       // ── PÚBLICO: o fornecedor abre a cotação pelo link ─────────────────────
@@ -1247,28 +1416,29 @@ Deno.serve(async (req) => {
       }
 
       case "restaurar": {
-        const registros = Array.isArray(body.registros) ? body.registros : [];
-        let n = 0;
-        const maiorNumero: Record<string, number> = {};
-        for (const r of registros) {
-          const col = r._col;
-          if (!COLECOES[col] || !r.id) continue;
-          const copia = { ...r };
-          delete copia._col;
-          await gravarUm(col, r.id, copia);
-          if (r.numero) maiorNumero[col] = Math.max(maiorNumero[col] || 0, Number(r.numero) || 0);
-          n++;
+        if (!Array.isArray(body.registros)) throw new ErroRede("Selecione um backup com a lista de registros.");
+        if (body.registros.some((r:any) => !r || !Object.hasOwn(COLECOES,r._col) || !idValidoAcompanhamento(r.id))) throw new ErroRede("Há um registro sem coleção ou identificação válida no backup.");
+        const sequencias: Record<string,number> = {};
+        for (const [col, dados] of Object.entries(COLECOES)) {
+          const chave = "ultimo_" + col;
+          if (!dados.pre || !Object.hasOwn(body.seq || {},chave)) continue;
+          const n = body.seq[chave]?.n;
+          if (!Number.isSafeInteger(n) || n < 0) throw new ErroRede("Numeração inválida no backup.");
+          sequencias[col] = n;
         }
-        // A numeração acompanha o que foi restaurado, senão o próximo documento
-        // sairia com um número que já existe.
-        const atual = await lerNumeracao();
-        for (const [col, maior] of Object.entries(maiorNumero)) {
-          const ja = atual["ultimo_" + col];
-          if (!ja || (ja.n || 0) < maior) await definirNumeracao(col, maior);
+        const configuracao: Record<string,unknown> = {};
+        for (const chave of ["empresa","obras","setores","unidades","disciplinas","tiposDoc","assinaturas","clausulasOC"]) {
+          if (Object.hasOwn(body.cfg || {},chave)) configuracao[chave] = body.cfg[chave];
         }
-        await marcarMudanca(Object.keys(maiorNumero));
-        await registrarLog({ acao: "restaurou backup", por, qtd: n });
-        return json({ ok: true, restaurados: n });
+        const {data,error} = await db.rpc("compras_restaurar_backup",{
+          p_registros:body.registros,p_cfg:configuracao,p_sequencias:sequencias,
+        });
+        if (error || !Number.isInteger(data?.restaurados) || !Number.isInteger(data?.preservados)) {
+          throw new Error("A recuperação do backup não foi confirmada. " + (error?.message || ""));
+        }
+        await marcarMudanca([...new Set<string>(body.registros.map((r:any) => String(r._col)))]);
+        await registrarLog({acao:"restaurou backup",por,qtd:data.restaurados,preservados:data.preservados});
+        return json({ok:true,...data});
       }
 
       default:

@@ -376,12 +376,12 @@ function telaCotacao(el, id) {
     const m = await perguntar('Por que está cancelando?', { titulo: 'Cancelar cotação', multi: true, obrigatorio: true, ok: 'Cancelar' });
     if (!m) return;
     const atual = achar('cot', c.id) || c;
-    const n = Object.assign({}, atual, { situacao: 'cancelada', motivoCancelamento: m });
-    n.historico = historiar(atual, 'Cotação cancelada: ' + m);
-    salvar('cot', n);
-    // A solicitação volta a ser um pedido aprovado esperando decisão — antes
-    // ficava presa em "Em cotação" para sempre, sem cotação nenhuma.
-    for (const sid of (atual.scIds || [])) recalcularSC(sid, 'Cotação ' + (atual.codigo || '') + ' cancelada');
+    if (atual.situacao !== 'aberta' || atual.ocId) { toast('A cotação mudou. Atualize para conferir a ordem vinculada.', 'ruim'); return; }
+    const n = { ...atual, situacao: 'cancelada', motivoCancelamento: m, historico: historiar(atual, 'Cotação cancelada: ' + m) };
+    try {
+      salvar('cot', n);
+    } catch (e) { toast(e.message, 'ruim'); return; }
+    // O servidor recalcula a solicitação após aceitar o cancelamento.
     render();
   });
 }
@@ -489,7 +489,8 @@ function conferirSaldoProposta(c, f) {
   return '';
 }
 async function escolherFornecedor(c, fid) {
-  let atual = achar('cot', c.id) || c;
+  const atual = c; // A revisão aprovada deve ser exatamente a exibida na ficha.
+  const revisao = {itens:atual.itens, fornecedores:(atual.fornecedores || []).map(({token, ...proposta}) => proposta)};
   const f = (atual.fornecedores || []).find((x) => x.id === fid);
   if (!f) return;
 
@@ -528,7 +529,7 @@ async function escolherFornecedor(c, fid) {
       : naoEMenor
         ? 'Esta não é a proposta mais barata (a menor completa é ' + fmt.brl(menor) + '). Por que escolher ' + f.nome + '?'
         : 'Por que escolher ' + f.nome + '?',
-    { titulo: 'Escolher proposta', valor: (naoEMenor || faltando.length) ? '' : 'Melhor preço',
+    { titulo: 'Aprovar ' + fmt.brl(t) + ' · frete ' + fmt.brl(Number(f.frete) || 0), valor: (naoEMenor || faltando.length) ? '' : 'Melhor preço',
       obrigatorio: naoEMenor || !!faltando.length, multi: naoEMenor || !!faltando.length,
       ok: 'Escolher e gerar ordem' });
   if (motivo === null) return;
@@ -541,60 +542,19 @@ async function escolherFornecedor(c, fid) {
   if (conferida.situacao !== 'aberta' || conferida.ocId || achar('oc', 'cot-' + atual.id) || mudouProposta || erroAtual) {
     toast(erroAtual || 'A cotação mudou durante a escolha. Reabra a proposta para conferir antes de gerar a compra.', 'ruim'); return;
   }
-  atual = conferida;
-
-  // 1. marca a escolhida
-  const fornecedores = (atual.fornecedores || []).map((x) =>
-    Object.assign({}, x, { escolhido: x.id === fid, motivo: x.id === fid ? motivo : x.motivo }));
-
-  // 2. gera a ordem de compra já preenchida com os preços que ele mandou
-  const cadastro = achar('forn', f.fornecedorId) || {};
-  const oc = salvar('oc', {
-    id:'cot-' + atual.id,
-    obraId: atual.obraId, obra: atual.obra, os:osParaDocumentoDerivado(atual),
-    fornecedorId: f.fornecedorId || '',
-    fornecedor: {nome:cadastro.nome||f.nome, telefone:f.telefone||cadastro.telefone||'', contato:f.contato||cadastro.contato||'', email:f.email||cadastro.email||'', cnpj:cadastro.cnpj||f.cnpj||'', ie:cadastro.ie||'', endereco:cadastro.endereco||'', origemMubi:cadastro.origemMubi||''},
-    dadosBancarios:cadastro.banco||'',
-    // Item sem preço fica FORA da ordem: entrava com R$ 0,00 e o PDF ia para o
-    // WhatsApp do fornecedor cobrando material de graça.
-    itens: itensCotados(atual, f).map((i) => ({
-      id: i.id, origemScId:i.origemScId||((atual.scIds||[]).length===1?atual.scIds[0]:''), origemScItemId:i.origemScItemId||i.id, materialId: i.materialId, nomeFornecedor: ((f.itensFornecedor || {})[i.id] || {}).nome || '', codigoFornecedor: ((f.itensFornecedor || {})[i.id] || {}).codigo || '', descricao: i.descricao, unid: i.unid, qtd: i.qtd,
-      preco: Number((f.precos || {})[i.id]) || 0
-    })),
-    frete: Number(f.frete) || 0,
-    prazoEntrega: f.prazoEntrega || '',
-    condicaoPagamento: f.condicaoPagamento || '',
-    validadeProposta: f.validade || '',
-    dataEmissao: hojeISO(),
-    cotacaoId: atual.id,
-    scIds: atual.scIds || [],
-    situacao: 'rascunho',
-    ipiPerc: 0, icmsPerc: 0, seguro: 0, desconto: 0
-  });
-  const tot = totaisOC(achar('oc', oc.id) || oc);
-  salvar('oc', Object.assign({}, achar('oc', oc.id) || oc, {
-    total: tot.total, totalLiquido: tot.totalLiquido,
-    historico: historiar({ historico: [] }, 'Gerada da cotação ' + (atual.codigo || '') + ' — ' + f.nome + ' (' + motivo + ')')
-  }));
-
-  // 3. fecha a cotação e liga tudo
-  const n = Object.assign({}, atual, { fornecedores, situacao: 'aprovada', ocId: oc.id, itensPendentes:faltando.map(i=>i.id) });
-  n.historico = historiar(atual, 'Escolhido ' + f.nome + ' por ' + fmt.brl(t) + ': ' + motivo);
-  salvar('cot', n);
-
-  for (const sid of (atual.scIds || [])) {
-    const s = achar('sc', sid);
-    if (!s) continue;
-    const ns = Object.assign({}, s, {
-      situacao: 'em_compra',
-      ocIds: Array.from(new Set([...(s.ocIds || []), oc.id]))
-    });
-    ns.historico = historiar(s, 'Cotação fechada com ' + f.nome + ' — virou ordem de compra');
-    salvar('sc', ns);
+  if (conferida._pendente || !navigator.onLine) {
+    toast('Sincronize a cotação e conecte à internet para aprovar os preços.', 'ruim'); return;
   }
-
-  irPara('compras/' + oc.id);
-  toast('Ordem de compra criada com os preços da cotação', 'bom');
+  try {
+    const aprovado = await api('aprovarProposta', {id:atual.id, fornecedorId:fid, motivo, revisao});
+    if (!aprovado?.ok || !aprovado.ocId) throw new Error('O servidor não confirmou a ordem de compra.');
+    await puxar();
+    if (achar('oc', aprovado.ocId)) irPara('compras/' + aprovado.ocId);
+    toast(aprovado.jaAprovada ? 'Esta proposta já estava aprovada.' : 'Proposta aprovada e ordem de compra gravada.', 'bom');
+  } catch (e) {
+    if (e.status === 409) await puxar();
+    toast(e.message || 'Não foi possível confirmar a aprovação. Atualize a cotação e tente novamente.', 'ruim');
+  }
 }
 
 /* ══════════════════════════════════════════════════════════════════════════

@@ -1,4 +1,5 @@
 import {readFileSync} from 'node:fs';
+import {referenciaCurta, referenciasOrdem} from '../os-ordem.js';
 import {stripTypeScriptTypes} from 'node:module';
 import vm from 'node:vm';
 import assert from 'node:assert/strict';
@@ -30,7 +31,7 @@ function servidor(file,seed={},perfil='direcao'){
     if(JSON.stringify(current)!==JSON.stringify(p.p_esperado))return {data:false};
     records.set(k,clone(p.p_novo));return {data:true};
   }};
-  const ctx=context({structuredClone,COLECOES:{sc:{pre:'SC'},oc:{pre:'OC'},cot:{pre:'CT'},forn:{pre:''}},
+  const ctx=context({structuredClone,referenciaCurta,referenciasOrdem,COLECOES:{sc:{pre:'SC'},oc:{pre:'OC'},cot:{pre:'CT'},forn:{pre:''}},
     db,agora:()=>new Date().toISOString(),idNovo:()=>crypto.randomUUID(),tokenCurto:()=>crypto.randomUUID(),
     lerUm:async(c,id)=>clone(records.get(c+'/'+id)??null),
     lerTudo:async(cols,all)=>[...records].filter(([k])=>(cols||all).includes(k.split('/')[0])).map(([k,v])=>({...clone(v),_col:k.split('/')[0]})),

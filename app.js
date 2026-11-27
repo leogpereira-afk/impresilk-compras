@@ -221,6 +221,46 @@ function pintarMenu(telaAtiva) {
   if (bx) bx.addEventListener('click', sair);
 }
 
+// A confirmação guardada por um aparelho só vale para o saldo que a pessoa viu.
+// Se outra baixa chegou primeiro, revisa a entrega pendente antes de reenviá-la.
+async function conferirExcedentesPendentes() {
+  const pendentes = S.fila.filter(f => f.colecao === 'oc' && f.erro?.startsWith('O recebimento excede o saldo atual'));
+  if (!pendentes.length) return true;
+  const sessao = capturarSessaoDados();
+  const snapshot = await api('snapshot', {colecoes:['oc']});
+  for (const fila of pendentes) {
+    const atual = snapshot.registros.find(o => o._col === 'oc' && o.id === fila.registro.id && !o.apagadoEm);
+    if (!atual) throw new Error('A ordem do recebimento pendente não está disponível para conferência.');
+    const registro = structuredClone(fila.registro);
+    const enviados = new Set((atual.recebimentos || []).map(r => r.id));
+    const saldos = new Map((atual.itens || []).map(i => [i.id, jaRecebido(atual, i.id)]));
+    const conferir = [];
+    for (const r of registro.recebimentos || []) {
+      if (enviados.has(r.id)) continue;
+      for (const linha of r.itens) {
+        const item = atual.itens.find(i => i.id === linha.itemId);
+        if (!item) throw new Error('O material do recebimento pendente mudou na ordem. Confira os itens.');
+        const antes = saldos.get(item.id);
+        const depois = antes + linha.qtd;
+        if (depois > item.qtd + 0.001 && (linha.excedenteConfirmado?.pedido !== item.qtd ||
+            linha.excedenteConfirmado?.recebidoAntes !== antes)) {
+          conferir.push((item.descricao || linha.descricao || 'Material') + ': ' + fmt.numero(antes) + ' já lançado(s), ' +
+            fmt.numero(linha.qtd) + ' nesta baixa, total ' + fmt.numero(depois) + ' de ' + fmt.numero(item.qtd) + ' ' + (item.unid || ''));
+          linha.excedenteConfirmado = {pedido:item.qtd, recebidoAntes:antes};
+        }
+        saldos.set(item.id, depois);
+      }
+    }
+    if (conferir.length && !await confirmar(conferir.join(' · ') + '. Confira se a quantidade chegou além do pedido.',
+        {titulo:'Revisar excedente · ' + (atual.codigo || 'Ordem de compra'), ok:'Confirmar excedente', cancelar:'Revisar depois'})) return false;
+    if (!sessaoDadosAtual(sessao) || !abaPodeEscrever() || !S.fila.includes(fila)) throw new Error('A fila mudou. Abra a sincronização novamente.');
+    const proxima = S.fila.map(f => f === fila ? {...f, registro, erro:undefined} : f);
+    if (!gravarFila(proxima)) throw new Error('O aparelho não conseguiu guardar a conferência.');
+    S.fila = proxima;
+  }
+  return true;
+}
+
 // Sincronizar na mão: na rua o sinal vai e volta, e esperar o ciclo
 // automático de 90s com o caminhão parado no portão não serve.
 async function sincronizarAgora() {
@@ -233,9 +273,12 @@ async function sincronizarAgora() {
     renderSeSeguro(); return;
   }
   const pendAntes = S.fila.length;
-  const tentativa = S.fila.map(f=>{const n={...f};delete n.erro;return n;});
-  if(gravarFila(tentativa))S.fila=tentativa;
   try {
+    if (S.fila.some(f => f.erro) && !await conferirExcedentesPendentes()) {
+      toast('Recebimento pendente de conferência no aparelho.', 'info'); return;
+    }
+    const tentativa = S.fila.map(f=>{const n={...f};delete n.erro;return n;});
+    if(gravarFila(tentativa))S.fila=tentativa;
     await subirFila();
     await puxar();
     if (S.erroSync) throw new Error(S.erroSync);
@@ -386,6 +429,13 @@ window.addEventListener('hashchange', async () => {
   render(); window.scrollTo(0, 0);
 });
 window.addEventListener('resize',()=>sincronizarMenuAcessivel());
+document.addEventListener('click', e => {
+  if (!document.body.classList.contains('menu-aberto') || !window.matchMedia('(max-width: 900px)').matches ||
+      e.target.closest('#lateralMenu, #btnMenu, .fundo-modal')) return;
+  document.body.classList.remove('menu-aberto');
+  sincronizarMenuAcessivel();
+  document.getElementById('btnMenu')?.focus();
+}, true);
 document.addEventListener('keydown',e=>{
   if(e.key==='Escape' && !e.defaultPrevented && document.body.classList.contains('menu-aberto') && !document.querySelector('.fundo-modal')){
     document.body.classList.remove('menu-aberto');sincronizarMenuAcessivel();document.getElementById('btnMenu')?.focus();
@@ -510,8 +560,9 @@ TELAS.painel = function (el) {
   const per = periodoAtual();
   const doMes = ocs.filter((o) => !['cancelada', 'rascunho'].includes(o.situacao) && noPeriodo(o, per));
   const gastoMes = doMes.reduce((s, o) => s + (Number(o.totalLiquido) || 0), 0);
-  const entregueMes = doMes.filter((o) => o.situacao === 'entregue')
-    .reduce((s, o) => s + (Number(o.totalLiquido) || 0), 0);
+  const itensEntregues = doMes.flatMap(o => saldoMaterial(o).itens);
+  const entregueMes = itensEntregues.some(i => i.entregue == null) ? null :
+    itensEntregues.reduce((s, i) => s + i.entregue, 0);
 
   // Como estão as ordens do período, uma etiqueta por situação. Clicar leva
   // para a lista já filtrada -- o painel deixa de ser só leitura.
@@ -550,7 +601,7 @@ TELAS.painel = function (el) {
     (podeVer('compras')
       ? '<div class="grade g3 compacto" style="margin-bottom:16px">' +
         indicador('Comprado em ' + rotuloPeriodo(), fmt.brl(gastoMes),
-          doMes.length + ' ordem(ns) · ' + fmt.brl(entregueMes) + ' já entregue', '', 'compras') +
+          doMes.length + ' ordem(ns) · ' + (entregueMes == null ? 'Preço incompleto nos materiais entregues' : fmt.brl(entregueMes) + ' em materiais já entregues') + ' · antes de frete, descontos e encargos', '', 'compras') +
         indicador('Material ainda a receber · todos os meses', aChegar==null?'Preço incompleto':fmt.brl(aChegar),
           emRota.length + ' ordem(ns) · sem rateio de frete e encargos' + (atrasadas.length ? ' · ' + atrasadas.length + ' atrasada(s)' : semPrevisao.length ? ' · ' + semPrevisao.length + ' sem previsão' : ' com previsão'),
           atrasadas.length ? 'alerta' : '', 'recebimento') +
@@ -615,22 +666,26 @@ TELAS.painel = function (el) {
           (dias < 0 ? 'vencido' : 'faltam ' + dias + ' dia(s)') + '</span></td></tr>';
       }).join('') + '</tbody></table></div>' : '');
 
-  el.querySelectorAll('[data-ir]').forEach((n) => n.addEventListener('click', () => irPara(n.dataset.ir)));
+  el.querySelectorAll('[data-ir]').forEach(n => n.addEventListener('click', () => {
+    if (n.dataset.ir === 'compras') S.filtroOC = { busca: '', situacao: '', periodo: { ...per }, somenteCompradas: true };
+    irPara(n.dataset.ir);
+  }));
   ligarSeletorPeriodo();
   // Clicar numa situação abre a lista de ordens JÁ FILTRADA por ela: o número
   // do painel e a lista passam a ser a mesma coisa vista de dois jeitos.
   el.querySelectorAll('[data-sit]').forEach((b) => b.addEventListener('click', () => {
-    S.filtroOC = Object.assign({ busca: '' }, S.filtroOC, { situacao: b.dataset.sit, busca: '', periodo: { ...per } });
+    S.filtroOC = { situacao: b.dataset.sit, busca: '', periodo: { ...per } };
     irPara('compras');
   }));
   document.querySelectorAll('[data-acao="linkObra"]').forEach((b) => b.addEventListener('click', mostrarLinkObra));
 };
 
 function indicador(rotulo, valor, pe, classe, ir) {
-  return '<div class="indicador ' + (classe || '') + (ir ? ' clicavel' : '') + '"' + (ir ? ' data-ir="' + ir + '"' : '') + '>' +
-    '<div class="rotulo">' + esc(rotulo) + '</div>' +
-    '<div class="valor">' + esc(valor) + '</div>' +
-    '<div class="pe">' + esc(pe || '') + '</div></div>';
+  const tag = ir ? 'button' : 'div';
+  return '<' + tag + ' class="indicador ' + (classe || '') + (ir ? ' clicavel' : '') + '"' + (ir ? ' type="button" data-ir="' + esc(ir) + '"' : '') + '>' +
+    '<span class="rotulo">' + esc(rotulo) + '</span>' +
+    '<span class="valor">' + esc(valor) + '</span>' +
+    '<span class="pe">' + esc(pe || '') + '</span></' + tag + '>';
 }
 
 function mostrarLinkObra() {
@@ -1298,12 +1353,16 @@ async function telaSolicitar() {
   const selVendedor=document.getElementById('pVendedor'),bVendedores=document.getElementById('pBuscarVendedores'),nomeLink=document.getElementById('pNome'),funcaoLink=document.getElementById('pFuncao');
   bVendedores.onclick=async()=>{bVendedores.disabled=true;const estado=document.getElementById('pVendedorEstado');estado.textContent='Consultando vendedores ativos no Mubisys…';try{const r=await api('vendedoresPublicos',{}, {publico:true});if(!r.ok||!Array.isArray(r.vendedores))throw new Error(r.error||'Lista indisponível.');const anterior=selVendedor.value;vendedoresLink=r.vendedores;selVendedor.innerHTML='<option value="">Informar meu nome manualmente</option>'+r.vendedores.map(v=>'<option value="'+esc(v.id)+'">'+esc(v.nome)+'</option>').join('');selVendedor.value=r.vendedores.some(v=>v.id===anterior)?anterior:'';selVendedor.onchange();document.getElementById('pVendedores').hidden=false;estado.textContent=r.vendedores.length+' vendedores ativos · consulta '+fmt.dataHora(r.em);bVendedores.textContent='Consultar vendedores novamente';}catch(e){estado.textContent='Não foi possível carregar os vendedores: '+e.message;}finally{bVendedores.disabled=false;}};
   selVendedor.onchange=()=>{const v=vendedoresLink.find(x=>x.id===selVendedor.value);if(v){nomeLink.value=v.nome;funcaoLink.value='Vendedor';}nomeLink.readOnly=!!v;funcaoLink.readOnly=!!v;};
+  let chaveEnvio;
+  try { chaveEnvio = sessionStorage.getItem('compras_envio_publico'); } catch { /* navegador privado */ }
+  chaveEnvio ||= crypto.randomUUID();
   const itens = document.getElementById('pItens');
   const ligarLinha = (linha) => linha.querySelector('[data-tirar]').addEventListener('click', () => {
     if (itens.children.length > 1) linha.remove();
   });
   Array.from(itens.children).forEach(ligarLinha);
   document.getElementById('pMais').addEventListener('click', () => {
+    if (itens.children.length >= 40) { toast('Cada solicitação aceita até 40 materiais.', 'ruim'); return; }
     itens.insertAdjacentHTML('beforeend', linhaItem());
     ligarLinha(itens.lastElementChild);
     itens.lastElementChild.querySelector('input').focus();
@@ -1349,7 +1408,9 @@ async function telaSolicitar() {
     const enviar=document.getElementById('pEnviar');if(enviar.disabled)return;enviar.disabled=true;
     erro.innerHTML = '<div class="aviso info">Enviando…</div>';
     try {
-      const r = await api('novaSolicitacao', { registro }, { publico: true });
+      try { sessionStorage.setItem('compras_envio_publico', chaveEnvio); } catch { /* conserva a chave na aba */ }
+      const r = await api('novaSolicitacao', { registro, chaveEnvio }, { publico: true });
+      try { sessionStorage.removeItem('compras_envio_publico'); } catch { /* navegador privado */ }
       molduraPublica(
         '<div class="cartao" style="text-align:center">' +
           '<div style="font-size:3rem">✅</div>' +
@@ -1363,6 +1424,10 @@ async function telaSolicitar() {
         '</div>', 'Solicitação registrada');
     } catch (e) {
       enviar.disabled=false;
+      if (e.status === 409) {
+        try { sessionStorage.removeItem('compras_envio_publico'); } catch { /* navegador privado */ }
+        chaveEnvio = crypto.randomUUID();
+      }
       erro.innerHTML = '<div class="aviso ruim">' + esc(e.message === 'Failed to fetch' ? 'Sem internet. Tente de novo em instantes.' : e.message) + '</div>';
     }
   });
@@ -1447,32 +1512,35 @@ function mesmaPessoa(a, b) {
 
 // Um pedido no quadro: o que foi pedido, em que pé está e quando chega.
 function cartaoPedido(p) {
-  const compras = p.compras || [];
-  const chegando = compras.filter((c) => !['cancelada'].includes(c.situacao));
-  const proxima = chegando.map((c) => c.entregaPrevista).filter(Boolean).sort()[0];
+  const compras = (p.compras || []).filter(c => c.situacao !== 'cancelada');
+  const encerrado = ['atendida', 'recusada', 'cancelada'].includes(p.situacao) ||
+    ['RECEBIDO', 'CANCELADO'].includes(p.statusAcompanhamento);
+  const pendentes = encerrado ? [] : compras.filter(c => c.situacao !== 'entregue');
+  const proxima = pendentes.map(c => c.entregaPrevista).filter(Boolean).sort()[0];
   const dias = proxima ? diasAte(proxima) : null;
-
-  const previsao = !chegando.length ? ''
+  const previsao = !pendentes.length ? ''
     : dias == null ? '<span class="etiqueta">sem data de entrega</span>'
     : dias < 0 ? '<span class="etiqueta et-vencido">' + (-dias) + ' dia(s) de atraso</span>'
     : dias === 0 ? '<span class="etiqueta et-vencendo">chega hoje</span>'
     : '<span class="etiqueta">chega em ' + dias + ' dia(s)</span>';
+  const materiais = (p.itens || []).map(i => esc(i.descricao) +
+    (i.qtd == null ? '' : ' (' + fmt.numero(i.qtd) + ' ' + esc(i.unid || '') + ')')).join(' · ');
 
   return '<div class="arquivo-solto" style="align-items:flex-start">' +
     '<span class="ic">' + (p.situacao === 'atendida' ? '✅' : p.situacao === 'recusada' ? '⛔' : '📦') + '</span>' +
     '<div style="flex:1;min-width:0">' +
       '<div class="nome">' + esc(p.codigo || '—') + ' · ' + esc(p.quem) +
-        ' ' + etiqueta(p.situacao) + ' ' + etiquetaUrgencia(p.urgencia) + '</div>' +
+        ' ' + (p.statusAcompanhamento == null ? etiqueta(p.situacao) : seloStatusAcompanhamento({status:p.statusAcompanhamento}, false)) + ' ' + etiquetaUrgencia(p.urgencia) + '</div>' +
       '<div class="meta">' + esc(p.obra || '') + (p.setor ? ' · ' + esc(p.setor) : '') +
         ' · pedido ' + fmt.quando(p.criadoEm) + '</div>' +
-      '<div class="meta">' + (p.itens || []).map((i) =>
-        esc(i.descricao) + ' (' + fmt.numero(i.qtd) + ' ' + esc(i.unid || '') + ')').join(' · ') + '</div>' +
+      '<div class="meta">' + (esc(p.materialTexto || '') || materiais) + '</div>' +
       (p.motivoRecusa ? '<div class="meta" style="color:var(--vermelho)">Recusado: ' + esc(p.motivoRecusa) + '</div>' : '') +
-      (chegando.length
-        ? '<div class="meta" style="margin-top:4px">' + chegando.map((c) =>
+      (compras.length
+        ? '<div class="meta" style="margin-top:4px">' + compras.map((c) =>
             '🧾 ' + esc(c.codigo || '') + ' — ' + esc((SITUACOES[c.situacao] || {}).txt || c.situacao) +
             (c.fornecedor ? ' · ' + esc(c.fornecedor) : '') +
-            (c.entregaPrevista ? ' · previsto ' + fmt.data(c.entregaPrevista) : '')).join('<br>') +
+            (c.entregaPrevista ? ' · previsto ' + fmt.data(c.entregaPrevista) : '') +
+            (c.situacao === 'entregue' && c.recebidoEm ? ' · recebido em ' + fmt.data(dataEntregaLocal(c.recebidoEm)) : '')).join('<br>') +
           ' ' + previsao + '</div>'
         : '') +
     '</div></div>';
@@ -1495,11 +1563,12 @@ async function telaVerPublico(args) {
         '<div class="linha" style="margin-top:10px">' +
           '<div><b>Fornecedor</b><br>' + esc((d.fornecedor || {}).nome || '—') + '</div>' +
           '<div><b>Destino</b><br>' + esc(d.obra || '—') +
-            ((d.os && d.os.numero) ? '<div class="meta">O.S. ' + esc(d.os.numero) + '</div>' : '') + '</div>' +
+            ('<div class="meta">O.S. registrada na ordem · ' + esc(rotuloOSCompra(r.referenciasOS?.emitida ?? (r.referenciasOS ? null : d.os))) + '</div>') + '</div>' +
           '<div><b>Prazo de entrega</b><br>' + esc(d.prazoEntrega || '—') + '</div>' +
         '</div>' +
         '<div class="tabela-rolagem" style="margin-top:14px"><table><thead><tr><th>#</th><th>Descrição</th><th class="num">Qtd</th><th class="num">Unit.</th><th class="num">Total</th></tr></thead><tbody>' +
         (d.itens || []).map((i, n) => '<tr><td>' + (n + 1) + '</td><td>' + esc(i.descricao) +
+          (r.referenciasOS ? '<div class="meta">O.S. vigente · '+esc(rotuloOSCompra(r.referenciasOS.porItem[n]))+'</div>' : '') +
           (i.marca ? '<div class="meta" style="font-size:.8rem;color:var(--texto-fraco)">' + esc(i.marca) + '</div>' : '') + '</td>' +
           '<td class="num">' + fmt.numero(i.qtd) + ' ' + esc(i.unid || '') + '</td>' +
           '<td class="num">' + fmt.brl(i.preco) + '</td><td class="num">' + fmt.brl((Number(i.qtd) || 0) * (Number(i.preco) || 0)) + '</td></tr>').join('') +
@@ -1508,7 +1577,7 @@ async function telaVerPublico(args) {
         '<div class="barra-acoes" style="margin-top:14px"><button class="btn primario" id="vPdf">Baixar em PDF</button></div>' +
       '</div>', 'Ordem de compra');
     document.getElementById('vPdf').addEventListener('click', () => {
-      pdfOC(d, r.cfg);
+      pdfOC(d, r.cfg, r.referenciasOS || { emitida:d.os, porItem:(d.itens || []).map(() => d.os) });
     });
   } catch (e) {
     molduraPublica('<div class="cartao"><div class="aviso ruim">' + esc(e.message) + '</div></div>', '');

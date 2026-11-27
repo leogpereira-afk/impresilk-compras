@@ -1,11 +1,4 @@
 /* Entrega e custo de transporte são registros distintos do valor da compra. */
-function dataEntregaLocal(em) {
-  if (!em) return '';
-  if (/^\d{4}-\d{2}-\d{2}$/.test(String(em||''))) return dataFreteValida(em)?em:'';
-  const d=new Date(em);if(!Number.isFinite(d.getTime()))return '';
-  return new Intl.DateTimeFormat('en-CA',{timeZone:'America/Sao_Paulo',year:'numeric',month:'2-digit',day:'2-digit'}).format(d);
-}
-function dataFreteValida(s){return typeof s==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(s)&&Number.isFinite(new Date(s+'T12:00:00Z').getTime())&&new Date(s+'T12:00:00Z').toISOString().slice(0,10)===s;}
 const UFS_TRANSPORTE='AC AL AP AM BA CE DF ES GO MA MT MS MG PA PB PR PE PI RJ RN RS RO RR SC SP SE TO'.split(' ');
 const CARGAS_TRANSPORTE=['Chapas de ACM','Chapas plásticas / acrílico','Bobinas / lonas / adesivos','Perfis e peças longas','MDF / madeira','Iluminação / eletrônicos','Ferragens / acessórios','Produtos acabados'];
 function custoFretePendente(r){return !['incluso','terceiro'].includes(r.custeio)&&!(r.custeio==='empresa'&&typeof r.valor==='number'&&Number.isFinite(r.valor)&&r.valor>=0);}

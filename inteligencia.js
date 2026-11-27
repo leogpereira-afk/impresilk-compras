@@ -5,7 +5,7 @@ function saldoMaterial(o) {
     const recebido = jaRecebido(o, i.id);
     const falta = Math.max(0, pedido - recebido);
     const preco = i.preco !== '' && i.preco != null && Number.isFinite(Number(i.preco)) && Number(i.preco) >= 0 ? Number(i.preco) : null;
-    return { ...i, falta, pendente: preco == null ? null : falta * preco };
+    return { ...i, falta, entregue: recebido === 0 ? 0 : preco == null ? null : recebido * preco, pendente: preco == null ? null : falta * preco };
   });
   return { itens, valorItens: itens.some(i => i.falta > 0 && i.pendente == null) ? null : itens.reduce((a,i) => a + (i.pendente || 0),0) };
 }
@@ -23,17 +23,49 @@ function compararDocumentoOC(d, o) {
   const valorOC = o.totalLiquido != null && o.totalLiquido !== '' && Number.isFinite(Number(o.totalLiquido)) ? Number(o.totalLiquido) : null;
   return { identidade, conflito, valorOC, diferenca: d.valor != null && valorOC != null ? Math.round((d.valor - valorOC) * 100) / 100 : null };
 }
+// Frete, seguro, impostos e descontos acompanham a proporção do valor dos
+// materiais de cada O.S. O arredondamento acumulado fecha o líquido ao centavo.
+function custoPorOSDaOrdem(o) {
+  const { porItem } = referenciasOSDaCompra(o);
+  const grupos = new Map();
+  (o.itens || []).forEach((item, indice) => {
+    const chave = porItem[indice]?.numero || 'Sem O.S.';
+    const material = Number(item.qtd) * Number(item.preco);
+    grupos.set(chave, (grupos.get(chave) || 0) + (Number.isFinite(material) ? material : 0));
+  });
+  if (!grupos.size) grupos.set('Sem O.S.', 0);
+  const total = Number(o.totalLiquido);
+  if (o.totalLiquido == null || o.totalLiquido === '' || !Number.isFinite(total)) {
+    return [...grupos.keys()].map(numero => ({numero, centavos:null}));
+  }
+  const centavos = Math.round((total + Number.EPSILON) * 100);
+  if (grupos.size === 1) return [{numero:[...grupos.keys()][0], centavos}];
+  const base = [...grupos.values()].reduce((a,b) => a + b, 0);
+  if (!base && centavos) grupos.set('Sem O.S.',0);
+  let soma = 0, atribuido = 0;
+  return [...grupos].map(([numero,material]) => {
+    soma += material;
+    const acumulado = base ? Math.round(centavos * (soma / base)) : 0;
+    const parcela = base ? acumulado - atribuido : (numero === 'Sem O.S.' ? centavos : 0);
+    atribuido = acumulado;
+    return {numero, centavos:parcela};
+  });
+}
+
 function resumoInteligencia() {
   const ocs = lista('oc').filter(o => !['cancelada','rascunho'].includes(o.situacao));
   const porOS = new Map();
   for (const o of ocs.filter(o=>noPeriodo(o))) {
-    const chave = o.os?.numero || 'Sem O.S.';
-    const x = porOS.get(chave) || { numero: chave, total: 0, quantidade: 0 };
-    x.total += Number(o.totalLiquido) || 0; x.quantidade++; porOS.set(chave,x);
+    for (const parcela of custoPorOSDaOrdem(o)) {
+      const x = porOS.get(parcela.numero) || { numero:parcela.numero, centavos:0, quantidade:0 };
+      x.quantidade++;
+      x.centavos = x.centavos == null || parcela.centavos == null ? null : x.centavos + parcela.centavos;
+      porOS.set(parcela.numero,x);
+    }
   }
   const pendentes = ocs.filter(o=>SIT_ESPERANDO.includes(o.situacao));
   const saldos = pendentes.map(saldoMaterial);
-  return { porOS:[...porOS.values()].sort((a,b)=>b.total-a.total), pendentes, saldos, valorItens: saldos.some(s=>s.valorItens==null) ? null : saldos.reduce((a,s)=>a+s.valorItens,0) };
+  return { porOS:[...porOS.values()].map(x=>({numero:x.numero,quantidade:x.quantidade,total:x.centavos == null ? null : x.centavos/100})).sort((a,b)=>(b.total ?? -1)-(a.total ?? -1)), pendentes, saldos, valorItens: saldos.some(s=>s.valorItens==null) ? null : saldos.reduce((a,s)=>a+s.valorItens,0) };
 }
 function comprasPorFornecedorPeriodo(ocs) {
   const mapa=new Map();
@@ -48,14 +80,17 @@ function comprasPorFornecedorPeriodo(ocs) {
 function htmlInteligenciaCompras() {
   if (!podeVer('compras')) return '';
   const r=resumoInteligencia(),fornecedores=comprasPorFornecedorPeriodo(lista('oc'));
+  const gruposVisiveis = r.porOS.slice(0,5);
+  const semOS = r.porOS.slice(5).find(x => x.numero === 'Sem O.S.');
+  if (semOS) gruposVisiveis.push(semOS);
   return '<section class="cartao"><div class="barra-acoes"><h3>Distribuição das compras · '+esc(rotuloPeriodo())+'</h3>' +
     (ehDirecao() ? '<a class="btn" href="#/conferencia">Conferir com o Mubisys</a>' : '') + '</div>' +
     '<div class="grade g2"><div><h4>Fornecedores no período</h4>'+
     (fornecedores.length?fornecedores.slice(0,5).map(f=>'<div class="linha-resumo"><span>'+esc(f.nome)+' · '+f.quantidade+' ordem(ns)</span><b>'+(f.total==null?'Valor incompleto':fmt.brl(f.total))+'</b></div>').join(''):'<p class="legenda">Sem ordens neste período.</p>')+
     (fornecedores.length>5?'<p class="legenda">5 maiores de '+fornecedores.length+' fornecedores.</p>':'')+'</div>'+
-    '<div><h4>Compras por O.S.</h4>' +
-    (r.porOS.length ? r.porOS.slice(0,5).map(x=>'<div class="linha-resumo"><span>'+esc(x.numero==='Sem O.S.'?x.numero:'O.S. '+x.numero)+' · '+x.quantidade+' ordem(ns)</span><b>'+fmt.brl(x.total)+'</b></div>').join('') : '<p class="legenda">Sem ordens neste período.</p>') +
-    (r.porOS.length>5?'<p class="legenda">5 maiores grupos de '+r.porOS.length+'.</p>':'') + '</div></div></section>';
+    '<div><h4>Compras por O.S.</h4><p class="legenda">Líquido por O.S. vigente dos materiais, com encargos e descontos proporcionais. Valores sem origem identificada ficam em Sem O.S.</p>' +
+    (r.porOS.length ? gruposVisiveis.map(x=>'<div class="linha-resumo"><span>'+esc(x.numero==='Sem O.S.'?x.numero:'O.S. '+x.numero)+' · '+x.quantidade+' ordem(ns)</span><b>'+(x.total == null ? 'Valor incompleto' : fmt.brl(x.total))+'</b></div>').join('') : '<p class="legenda">Sem ordens neste período.</p>') +
+    (r.porOS.length>5?'<p class="legenda">5 maiores de '+r.porOS.length+' grupos.'+(semOS ? ' A linha Sem O.S. também está incluída.' : '')+'</p>':'') + '</div></div></section>';
 }
 function htmlApoioCotacao(c) {
   return '<section class="cartao"><h3>Decidir com contexto</h3><p class="legenda">Compare cobertura, frete, prazo e histórico. A escolha continua sendo sua.</p><div class="tabela-rolagem"><table><thead><tr><th>Fornecedor</th><th>Proposta</th><th>Total com frete informado</th><th>Entrega</th><th>Histórico</th></tr></thead><tbody>' +

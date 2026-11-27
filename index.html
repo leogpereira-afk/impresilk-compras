@@ -37,6 +37,10 @@
 <script src="transporte.js"></script>
 <script src="detalhes-acompanhamento.js"></script>
 <script src="acompanhamento.js"></script>
-<script src="app.js"></script>
+<script type="module">
+import { referenciasOrdem } from "./os-ordem.js";
+window.referenciasOrdem = referenciasOrdem;
+</script>
+<script defer src="app.js"></script>
 </body>
 </html>
