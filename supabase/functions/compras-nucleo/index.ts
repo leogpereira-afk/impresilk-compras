@@ -1,4 +1,4 @@
-import { validarDocumento, totalRecebido, situacaoSolicitacao, validarCompromissos } from "../_shared/integridade.ts";
+import { validarDocumento, totalRecebido, situacaoSolicitacao, ordemDaSolicitacao, validarCompromissos } from "../_shared/integridade.ts";
 import { consultarVendedoresPublicos } from "../_shared/vendedores.ts";
 import { validarRede, ErroRede } from "../_shared/rede.ts";
 // ============================================================================
@@ -157,8 +157,78 @@ function arquivosDoRegistro(o: any): string[] {
   return Array.from(new Set(ids));
 }
 
-function solicitacoesVinculadas(registro: any): string[] {
+function solicitacoesVinculadas(col: string, registro: any, contexto: any[], anterior?: any): string[] {
+  if (!registro) return [];
+  if (col === "oc") {
+    // No fluxo antigo, a referência podia existir só na SC. Captura o contexto
+    // da tentativa CAS vencedora e também solta a SC se a origem for corrigida.
+    return contexto.filter(sc => sc._col === "sc" && !sc.apagadoEm &&
+      (ordemDaSolicitacao(sc, registro) || (anterior && ordemDaSolicitacao(sc, anterior)))).map(sc => sc.id);
+  }
+  if (col !== "cot") return [];
   return [...new Set<string>([...(registro?.scIds || []), ...(registro?.itens || []).map((i: any) => i.origemScId)].filter((id: any) => typeof id === "string" && id))];
+}
+
+// O RH guarda o ID atual em registros/colaboradores. O apelido é o login
+// único da ficha. O campo livre de nome do pedido nunca identifica uma pessoa.
+async function pessoaRH(consulta: { idPessoa: string } | { login: string }): Promise<{ idPessoa: string; nome: string } | null> {
+  const porId = "idPessoa" in consulta;
+  const valor = porId ? consulta.idPessoa : consulta.login;
+  if (!valor || (porId && !/^\d{6}$/.test(valor))) throw new ErroRede("Informe o ID de seis dígitos do RH.");
+  const { data, error } = await db.from("registros")
+    .select("nome:registro->>nome,idPessoa:registro->>idPessoa,bloqueio:registro->idPessoaBloqueado,desligamento:registro->>dataDesligamento,status:registro->>statusId")
+    .eq("colecao", "colaboradores").eq("apagado", false)
+    .eq(porId ? "registro->>idPessoa" : "registro->>apelido", valor)
+    .limit(2);
+  // Indisponibilidade precisa continuar temporária na fila do aparelho.
+  if (error) throw new Error("O RH está indisponível. Tente de novo em instantes.");
+  if (!Array.isArray(data) || data.length !== 1) return null;
+  const ficha = data[0];
+  const nome = String(ficha.nome ?? "").trim();
+  if (!nome || !/^\d{6}$/.test(ficha.idPessoa ?? "") || ficha.bloqueio || ficha.desligamento || ficha.status === "inativo") return null;
+  if (!porId) return pessoaRH({ idPessoa: String(ficha.idPessoa) });
+  return { idPessoa: String(ficha.idPessoa), nome };
+}
+
+// Itens que já existiam mantêm a descrição e a unidade daquele pedido.
+// Só consulta o catálogo para itens novos ou com o vínculo alterado.
+async function itensDoCadastro(itens: any, anteriores: any[] = []) {
+  if (!Array.isArray(itens) || !itens.length) throw new ErroRede("Adicione pelo menos um produto do cadastro.");
+  const anterioresPorId = new Map(anteriores.map(item => [item.id, item]));
+  const consultar = new Set<string>();
+  const repetidos = new Set<string>();
+  for (const item of itens) {
+    if (!item?.id || repetidos.has(item.id)) throw new ErroRede("Cada linha da solicitação precisa de um identificador único.");
+    repetidos.add(item.id);
+    if (!(typeof item.qtd === "number" && Number.isFinite(item.qtd) && item.qtd > 0)) {
+      throw new ErroRede("Informe uma quantidade maior que zero para cada produto.");
+    }
+    const anterior = anterioresPorId.get(item.id);
+    if (anterior && anterior.materialId === item.materialId && anterior.unid === item.unid) continue;
+    if (typeof item.materialId !== "string" || !item.materialId) throw new ErroRede("Selecione um produto do cadastro em cada item da solicitação.");
+    consultar.add(item.materialId);
+  }
+  const ids = [...consultar];
+  const materiais = new Map<string, {unidade: string; descricao: string}>();
+  for (let i = 0; i < ids.length; i += 40) {
+    const { data, error } = await db.from("compras_registros")
+      .select("id,nome:registro->>nome,unidade:registro->>unidade,especificacao:registro->>especificacao,ativo:registro->ativo")
+      .eq("colecao", "mat").eq("apagado", false).in("id", ids.slice(i, i + 40));
+    if (error) throw new Error("O cadastro de produtos está indisponível. Tente de novo em instantes.");
+    for (const m of data || []) {
+      if (!m.nome || !m.unidade || m.ativo === false) continue;
+      const descricao = m.nome + (m.especificacao ? " — " + m.especificacao.replace(/\n/g, " · ") : "");
+      materiais.set(m.id, {unidade: m.unidade, descricao});
+    }
+  }
+  return itens.map((item, indice) => {
+    const anterior = anterioresPorId.get(item.id);
+    if (anterior && anterior.materialId === item.materialId && anterior.unid === item.unid) return { ...item, descricao: anterior.descricao };
+    const material = materiais.get(item.materialId);
+    if (!material) throw new ErroRede("Confira o produto do item " + (indice + 1) + " no cadastro de materiais ativos.");
+    if (item.unid !== material.unidade) throw new ErroRede("A unidade do item " + (indice + 1) + " mudou. Confira a quantidade antes de salvar.");
+    return { ...item, descricao: material.descricao, unid: material.unidade };
+  });
 }
 
 /* ── Gravação: onde mora a inteligência do sistema ─────────────────────────── */
@@ -174,6 +244,7 @@ async function gravar(col: string, registro: any, por: string, quem?: Quem | nul
   delete original._versaoBase;
   if (col === "oc") delete original.versao;
   let numeroReservado: number | undefined;
+  let solicitacoesAfetadas: string[] = [];
   const atualizar = ["sc", "oc", "cot"].includes(col) ? atualizarNegocio : atualizarRegistro;
   const salvo = await atualizar(col, id, async (antigo, contexto: any[] = []) => {
     const lerRelacionado = async (c: string, chave: string) => contexto.find(r => r._col === c && r.id === chave) || null;
@@ -199,6 +270,25 @@ async function gravar(col: string, registro: any, por: string, quem?: Quem | nul
       if (alterou && (typeof versaoBase !== "number" || versaoBase !== (antigo.versao || 0))) throw new ErroRede("Esta ordem mudou desde a edição. Atualize e revise os itens antes de salvar; seus recebimentos podem ser reenviados separadamente.");
     }
     const novo: any = { ...(antigo || {}), ...registro, id };
+    // Um aparelho pode enviar o vínculo da OC depois da recusa da solicitação.
+    if (col === "sc" && antigo && ["recusada", "cancelada"].includes(antigo.situacao) && novo.situacao !== antigo.situacao) {
+      throw new ErroRede("Esta solicitação foi encerrada enquanto o pedido estava aberto. Atualize o acompanhamento.");
+    }
+    if (col === "sc" && quem && (antigo?.solicitante?.idPessoa || novo.solicitante?.idPessoa ||
+        antigo?.versaoSolicitacao === 2 || novo.versaoSolicitacao === 2)) {
+      // Compras em aparelhos antigos sem ID e sem versão continuam no formato
+      // original. A pessoa que fez login nem sempre é quem solicitou o material.
+      novo.versaoSolicitacao = 2;
+      if (!antigo || Object.hasOwn(entrada, "itens")) novo.itens = await itensDoCadastro(novo.itens, antigo?.itens);
+      const pessoaOriginal = antigo?.solicitante;
+      if (pessoaOriginal?.idPessoa) {
+        novo.solicitante = { ...pessoaOriginal, ...novo.solicitante, idPessoa: pessoaOriginal.idPessoa, nome: pessoaOriginal.nome };
+      } else {
+        const pessoa = await pessoaRH({ idPessoa: String(novo.solicitante?.idPessoa ?? "") });
+        if (!pessoa) throw new ErroRede("Confira o ID do solicitante no RH antes de enviar a solicitação.");
+        novo.solicitante = { ...novo.solicitante, ...pessoa };
+      }
+    }
     delete novo._col;
     delete novo._pendente;
     if (col === "oc" && antigo) for (const k of ["criadoEm", "criadoPor", "codigo", "numero", "tokenPublico"]) if (k in antigo) novo[k] = antigo[k];
@@ -295,10 +385,11 @@ async function gravar(col: string, registro: any, por: string, quem?: Quem | nul
         f && !f.token ? { ...f, token: tokenCurto() } : f);
     }
 
+    solicitacoesAfetadas = solicitacoesVinculadas(col, novo, contexto, antigo);
     return novo;
   });
   await marcarMudanca(col);
-  if (["oc", "cot"].includes(col)) await atualizarSolicitacoes(solicitacoesVinculadas(salvo), por);
+  await atualizarSolicitacoes(solicitacoesAfetadas, por);
   return { ...salvo, _col: col };
 }
 
@@ -592,6 +683,14 @@ Deno.serve(async (req) => {
         });
       }
 
+      case "buscarSolicitanteRH": {
+        if (!quem) return json({ error: "Entre no Compras para consultar o RH." }, 401);
+        const pessoa = body.idPessoa === undefined
+          ? await pessoaRH({ login: quem.id })
+          : await pessoaRH({ idPessoa: String(body.idPessoa) });
+        return json({ ok: true, pessoa });
+      }
+
       // ── Vínculo com a O.S. do Mubisys ──────────────────────────────────────
       // O PCP importa as O.S. do ERP de hora em hora para o MESMO banco
       // (pcp_registros). Ler dali é mais rápido e mais confiável do que chamar
@@ -682,11 +781,14 @@ Deno.serve(async (req) => {
         const r = await lerUm(colecao, id);
         if (!r) return json({ ok: true });
         if (!Object.hasOwn(COLECOES, colecao)) return json({ error: "Coleção inválida" }, 400);
-        const removido = await atualizarRegistro(colecao, id, atual => {
+        let solicitacoesAfetadas: string[] = [];
+        const atualizar = ["oc", "cot"].includes(colecao) ? atualizarNegocio : atualizarRegistro;
+        await atualizar(colecao, id, (atual, contexto: any[] = []) => {
           if (colecao === "oc" && atual?.recebimentos?.length) throw new ErroRede("Esta ordem já recebeu materiais. Use Encerrar com falta para preservar o recebido.");
+          solicitacoesAfetadas = solicitacoesVinculadas(colecao, atual, contexto);
           return atual ? ({ ...atual, apagadoEm: agora(), apagadoPor: por }) : null;
         });
-        if (["oc", "cot"].includes(colecao)) await atualizarSolicitacoes(solicitacoesVinculadas(removido), por);
+        await atualizarSolicitacoes(solicitacoesAfetadas, por);
         await marcarMudanca(colecao);
         await registrarLog({ acao: "apagou", por, colecao, id, codigo: r.codigo || r.nome });
         return json({ ok: true });
@@ -734,15 +836,17 @@ Deno.serve(async (req) => {
         if (!r) return json({ ok: false, error: "Não encontrado" }, 404);
         if (!Object.hasOwn(COLECOES, colecao)) return json({ error: "Coleção inválida" }, 400);
         const atualizar = ["sc", "oc", "cot"].includes(colecao) ? atualizarNegocio : atualizarRegistro;
+        let solicitacoesAfetadas: string[] = [];
         const restaurado = await atualizar(colecao, id, (atual, contexto: any[] = []) => {
           if (!atual) throw new ErroRede("Registro não encontrado");
           const novo = { ...atual, atualizadoEm: agora(), atualizadoPor: por };
           delete novo.apagadoEm; delete novo.apagadoPor;
           validarCompromissos(colecao, novo, atual, contexto);
+          solicitacoesAfetadas = solicitacoesVinculadas(colecao, novo, contexto);
           return novo;
         });
         await marcarMudanca(colecao);
-        if (["oc", "cot"].includes(colecao)) await atualizarSolicitacoes(solicitacoesVinculadas(restaurado), por);
+        await atualizarSolicitacoes(solicitacoesAfetadas, por);
         return json({ ok: true, registro: restaurado });
       }
 

@@ -17,7 +17,7 @@ const PERFIS_APP = {
     txt: 'Compras',
     desc: 'O dia a dia inteiro de compras: cota, negocia, emite ordem e cobra o ' +
       'fornecedor. Não cria acessos, não mexe nas configurações e não esvazia a lixeira.',
-    telas: ['painel', 'solicitacoes', 'cotacoes', 'compras', 'recebimento',
+    telas: ['painel', 'acompanhamento', 'solicitacoes', 'cotacoes', 'compras', 'recebimento',
       'fornecedores', 'transportadoras', 'materiais', 'catalogos', 'manuais', 'treinamentos', 'acessos', 'config']
   },
   obra: {
@@ -26,7 +26,7 @@ const PERFIS_APP = {
       'treinamento. Não aprova compra, não vê preço de cotação e não apaga nada.',
     // 'config' entra para TODOS: era por ali que a pessoa trocava a própria
     // senha, e a tela mostra a cada perfil só os cartões que são dele.
-    telas: ['painel', 'solicitacoes', 'recebimento', 'catalogos', 'manuais', 'treinamentos', 'config']
+    telas: ['painel', 'acompanhamento', 'solicitacoes', 'recebimento', 'catalogos', 'manuais', 'treinamentos', 'config']
   }
 };
 
@@ -129,6 +129,7 @@ const MENU = [
   { grupo: 'Compras' },
   { rota: 'painel', icone: '◧', texto: 'Painel' },
   { rota: 'solicitacoes', icone: '📋', texto: 'Solicitações', bolha: () => lista('sc').filter((s) => s.situacao === 'nova').length },
+  { rota: 'acompanhamento', icone: '▤', texto: 'Acompanhamento' },
   { rota: 'cotacoes', icone: '💵', texto: 'Cotações', bolha: () => lista('cot').filter((c) => c.situacao === 'aberta').length },
   { rota: 'compras', icone: '🧾', texto: 'Ordens de compra', bolha: () => lista('oc').filter((o) => ['emitida', ...SIT_ESPERANDO].includes(o.situacao)).length },
   { rota: 'recebimento', icone: '📦', texto: 'Recebimento', bolha: () => lista('oc').filter((o) => SIT_ESPERANDO.includes(o.situacao)).length },

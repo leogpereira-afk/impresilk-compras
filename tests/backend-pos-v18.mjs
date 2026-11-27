@@ -7,6 +7,30 @@ async function test(nome,fn){await fn();console.log('✓ pós-v18 '+nome);n++;}
 const sc={id:'s1',situacao:'aprovada',itens:[{id:'i1',qtd:10,unid:'un'}],ocIds:[]};
 const order=(id,qtd=10)=>({...oc,id,situacao:'rascunho',scIds:['s1'],itens:[{id:'i1',qtd,preco:10,unid:'un',origemScId:'s1',origemScItemId:'i1'}]});
 const cot=(id,extra={})=>({id,situacao:'aberta',itens:[{id:'i1',qtd:10,unid:'un'}],fornecedores:[],...extra});
+await test('compra por item respeita o produto e aceita o retrato de uma OC legada', async () => {
+ const pedido={...sc,itens:[{...sc.itens[0],materialId:'chapa-a'}]};
+ const criar=(id,materialId)=>{const o=order(id,3);o.itens[0].materialId=materialId;return o;};
+ const antiga=criar('antiga','');
+ const h=servidor(nucleo,{'sc/s1':pedido,'oc/antiga':antiga});
+ await h.ctx.gravar('oc',{...antiga,_versaoBase:0,prazoEntrega:'A combinar'},'A');
+ for(const materialId of ['','chapa-b'])
+   await assert.rejects(()=>h.ctx.gravar('oc',criar('nova',materialId),'A'),/produto.*solicitação/i);
+ await h.ctx.gravar('oc',criar('nova','chapa-a'),'A');
+ assert.equal(h.records.get('oc/nova').itens[0].materialId,'chapa-a');
+});
+for(const situacao of ['recusada','cancelada']) await test('compra pendente respeita SC agora '+situacao, async () => {
+ const h=servidor(nucleo,{'sc/s1':{...sc,situacao}});
+ await assert.rejects(()=>h.ctx.gravar('oc',order('nova',2),'A'),/recusada|cancelada/);
+ assert.equal(h.records.has('oc/nova'),false);
+});
+await test('o atalho invertido de uma solicitação antiga só abate OC e item correspondentes', () => {
+ const pedida={...sc,ocIds:['antiga']};
+ const antiga={id:'antiga',situacao:'confirmada',itens:[{id:'i1',qtd:3,unid:'un'}]};
+ const h=servidor(nucleo,{});
+ assert.equal(h.ctx.situacaoSolicitacao(pedida,[antiga],[]),'em_compra');
+ assert.equal(h.ctx.situacaoSolicitacao(pedida,[{...antiga,scIds:['outra']}],[]),'aprovada');
+ assert.equal(h.ctx.situacaoSolicitacao(pedida,[{...antiga,itens:[{id:'outro',qtd:3}]}],[]),'aprovada');
+});
 await test('rascunho não vira entregue pelo solicitante',async()=>{
  const h=servidor(nucleo,{'oc/o1':{...oc,situacao:'rascunho'}},'obra');const r=await(await h.call({action:'salvarLote',itens:[{colecao:'oc',registro:{id:'o1',situacao:'entregue'}}]})).json();assert.equal(r.salvos.length,0);assert.equal(h.records.get('oc/o1').situacao,'rascunho');
 });

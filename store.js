@@ -145,7 +145,7 @@ function invalidarSessaoDados() {
   _requisicoesPrivadas.clear();
   _subindo = null; _puxando = null; S.sincronizando = false;
 }
-const ACOES_CONSULTA_LOCAL = new Set(['ping','snapshot','list','getCfg','backup','log','buscarOS','fornecedoresMubi','produtosMubi','conferenciaMubi','diagMubi','meta','baixarParte','uso']);
+const ACOES_CONSULTA_LOCAL = new Set(['ping','snapshot','list','getCfg','backup','log','buscarOS','buscarSolicitanteRH','fornecedoresMubi','produtosMubi','conferenciaMubi','diagMubi','meta','baixarParte','uso']);
 
 /* ── SHA-256 (a senha nunca viaja em texto puro) ───────────────────────────── */
 async function sha256(txt) {

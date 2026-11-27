@@ -205,7 +205,7 @@ export function motivoRecusa(quem: Quem | null, colecao: string, registro: any, 
     if (registro.situacao && registro.situacao !== "nova") return "solicitante não aprova a própria solicitação";
     const editaveis = ["id", "obraId", "obra", "os", "osNumero", "solicitante", "setor", "urgencia", "necessidadeEm", "justificativa", "itens", "situacao", "origem", "historico", "atualizadoEm", "atualizadoPor"];
     for (const k of Object.keys(registro)) {
-      if (editaveis.includes(k)) continue;
+      if (editaveis.includes(k) || (k === "versaoSolicitacao" && !atual && registro[k] === 2)) continue;
       const vinculoVazioNovo = !atual && ["ocIds", "cotIds"].includes(k) && Array.isArray(registro[k]) && !registro[k].length;
       if (!vinculoVazioNovo && !igual(registro[k], atual?.[k])) return 'solicitante não altera "' + k + '" em sc';
     }

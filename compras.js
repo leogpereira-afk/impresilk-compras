@@ -198,7 +198,9 @@ function descricaoMaterialPadrao(m){return m.nome+(m.especificacao?' — '+m.esp
 function linhaItem(it = {}, comPreco = false) {
   const uns = [...new Set([...unidades(), it.unid].filter(Boolean))];
   const mats = redeAtivos('mat');
-  if (it.materialId && !mats.some(m => m.id === it.materialId)) { const m = achar('mat', it.materialId); if (m) mats.push(m); }
+  if (it.materialId && !mats.some(m => m.id === it.materialId)) {
+    mats.push(achar('mat', it.materialId) || { id: it.materialId, nome: it.descricao || 'Material do pedido', unidade: it.unid || '' });
+  }
   return '<div class="item-linha' + (comPreco ? ' com-preco' : '') + '" data-item' +
     (it.id ? ' data-id="' + esc(it.id) + '"' : '') + ' data-origem-sc-id="' + esc(it.origemScId || '') + '" data-origem-sc-item-id="' + esc(it.origemScItemId || '') + '" data-nome-fornecedor="' + esc(it.nomeFornecedor || '') + '" data-codigo-fornecedor="' + esc(it.codigoFornecedor || '') + '">' +
     '<div class="campo descricao"><label>Material padrão (opcional)</label><select data-i="materialId"><option value="">Descrição livre — sem agrupamento</option>' + mats.map(m => '<option value="' + esc(m.id) + '"' + (it.materialId === m.id ? ' selected' : '') + '>' + esc(m.nome) + ' · ' + esc(m.unidade) + '</option>').join('') + '</select>' + (podeVer('materiais') ? '<button type="button" class="btn pequeno produto-montar-item" data-montar-produto>Montar produto por cor e medida</button>' : '') + '<label>Descrição da compra</label>' +
@@ -236,11 +238,18 @@ function lerItens(raiz, comPreco) {
 function ligarItens(caixa, comPreco) {
   const ligar = (linha) => {
     const sm = linha.querySelector('[data-i=materialId]'), un = linha.querySelector('[data-i=unid]');
-    const recebido = comPreco && caixa.id === 'itensOC' && S.ocEditando && jaRecebido(S.ocEditando, linha.dataset.id) > 0;
-    if (recebido) {
+    const oc = comPreco && caixa.id === 'itensOC' && S.ocEditando;
+    const recebido = oc && jaRecebido(oc, linha.dataset.id) > 0;
+    const {origemScId, origemScItemId, id} = linha.dataset;
+    const solicitacao = origemScId ? achar('sc', origemScId) : null;
+    const explicito = solicitacao?.itens?.find(item => String(item.id) === String(origemScItemId));
+    const legado = !origemScId && !origemScItemId && oc?.id && id && lista('sc').some(sc =>
+      (sc.itens || []).some(item => item.materialId && vinculaItemOC(sc,item,oc,{id})));
+    const produtoVinculado = explicito?.materialId || legado;
+    if (recebido || produtoVinculado) {
       un.disabled = true; if (sm) sm.disabled = true;
-      un.title = 'Este item já teve recebimento. A unidade precisa ser preservada.';
-      if (sm) sm.title = 'Este item já teve recebimento. Preserve o material do pedido.';
+      un.title = produtoVinculado ? 'Unidade do produto solicitado.' : 'Este item já teve recebimento. A unidade precisa ser preservada.';
+      if (sm) sm.title = produtoVinculado ? 'Produto vinculado à solicitação.' : 'Este item já teve recebimento. Preserve o material do pedido.';
       const montar = linha.querySelector('[data-montar-produto]'); if (montar) montar.disabled = true;
     }
     if (sm) sm.addEventListener('change', () => { const m = achar('mat', sm.value); if (!m) return; linha.dataset.nomeFornecedor = ''; linha.dataset.codigoFornecedor = ''; linha.querySelector('[data-i=descricao]').value = descricaoMaterialPadrao(m); if (![...un.options].some(o => o.value === m.unidade)) un.add(new Option(m.unidade, m.unidade)); un.value = m.unidade; });
@@ -264,7 +273,7 @@ function ligarItens(caixa, comPreco) {
     ligarRotulosRede(linha);
     if (typeof associarRotulosUI === 'function') associarRotulosUI(linha);
     const montar=linha.querySelector('[data-montar-produto]');
-    if(montar)montar.onclick=()=>escolherModeloProduto(m=>{if(![...sm.options].some(o=>o.value===m.id))sm.add(new Option(m.nome+' · '+m.unidade,m.id));sm.value=m.id;sm.dispatchEvent(new Event('change', { bubbles: true }));});
+    if(montar && !montar.disabled)montar.onclick=()=>escolherModeloProduto(m=>{if(![...sm.options].some(o=>o.value===m.id))sm.add(new Option(m.nome+' · '+m.unidade,m.id));sm.value=m.id;sm.dispatchEvent(new Event('change', { bubbles: true }));});
     const b = linha.querySelector('[data-tirar]');
     if (b) b.addEventListener('click', () => { linha.remove(); if (caixa.dataset.recalcula) recalcularOC(); });
     if (comPreco) linha.querySelectorAll('input').forEach((i) => i.addEventListener('input', () => {
@@ -312,114 +321,168 @@ TELAS.solicitacoes = function (el, args) {
   el.querySelectorAll('[data-recorte-sc]').forEach(b=>b.onclick=()=>{filtro.recorte=b.dataset.recorteSc;filtro.situacao='';render();});document.getElementById('scNova').onclick=novaSolicitacaoInterna;document.querySelectorAll('[data-acao="linkObra"]').forEach(b=>b.onclick=mostrarLinkObra);ligarSeletorPeriodo();for(const id of ['perMes','perAno'])document.getElementById(id)?.addEventListener('change',()=>{filtro.recorte='periodo';filtro.situacao='';render();});
 };
 
+function opcoesProdutosSC() {
+  return redeAtivos('mat').map(m => '<option value="' + esc(m.id) + '">' + esc(m.nome + ' · ' + m.unidade) + '</option>').join('');
+}
+
+function adicionarLinhaProdutoSC(caixa, itemOS, original) {
+  const linha = document.createElement('div');
+  linha.className = 'item-linha';
+  linha.dataset.item = '';
+  const referencia = itemOS && [itemOS.descricao, itemOS.medidas].filter(Boolean).join(' · ');
+  linha.innerHTML = '<div class="campo descricao"><label>Produto cadastrado</label>' +
+    '<select data-i="materialId" aria-label="Produto cadastrado"><option value="">Selecione um produto</option>' + opcoesProdutosSC() + '</select>' +
+    (referencia ? '<small>Item da O.S.: ' + esc(referencia) + '</small>' : '') +
+    (podeVer('materiais') ? '<button type="button" class="btn pequeno produto-montar-item" data-montar-produto>Montar produto por cor e medida</button>' : '') + '</div>' +
+    '<div class="campo"><label>Unidade</label><input readonly data-i="unid" aria-label="Unidade" placeholder="—"></div>' +
+    '<div class="campo"><label>Quantidade</label><input data-i="qtd" aria-label="Quantidade" inputmode="decimal" value="' + esc(itemOS?.qtde > 0 ? paraCampo(itemOS.qtde) : '') + '"></div>' +
+    '<button type="button" class="lixeira" data-tirar title="Remover item" aria-label="Remover item">−</button>';
+  caixa.appendChild(linha);
+  const seletor = linha.querySelector('[data-i=materialId]');
+  const unidade = linha.querySelector('[data-i=unid]');
+  if (original) {
+    linha.dataset.id = original.id;
+    if (![...seletor.options].some(o => o.value === original.materialId)) {
+      seletor.add(new Option(original.descricao + ' · registro do pedido',original.materialId));
+    }
+    seletor.value = original.materialId;
+    unidade.value = original.unid;
+    linha.querySelector('[data-i=qtd]').value = paraCampo(original.qtd);
+  }
+  seletor.addEventListener('change', () => { unidade.value = achar('mat', seletor.value)?.unidade || ''; });
+  const montar = linha.querySelector('[data-montar-produto]');
+  if (montar) montar.onclick = () => escolherModeloProduto(material => {
+    seletor.innerHTML = '<option value="">Selecione um produto</option>' + opcoesProdutosSC();
+    seletor.value = material.id;
+    seletor.dispatchEvent(new Event('change', {bubbles:true}));
+  });
+  linha.querySelector('[data-tirar]').onclick = () => {
+    linha.remove();
+    caixa.parentElement.querySelector('#maisItemSC, #scMaisItem')?.focus();
+  };
+  ligarRotulosRede(linha);
+  return linha;
+}
+
+function lerProdutosSC(caixa, originais = []) {
+  const linhas = [...caixa.querySelectorAll('[data-item]')];
+  if (!linhas.length) throw new Error('Adicione pelo menos um produto à solicitação.');
+  return linhas.map((linha, indice) => {
+    const produto = linha.querySelector('[data-i=materialId]');
+    const original = originais.find(i => i.id === linha.dataset.id);
+    const manter = original && produto.value === original.materialId;
+    const material = manter ? {id:original.materialId, unidade:original.unid} : achar('mat', produto.value);
+    if (!material || material.apagadoEm || material.ativo === false || !material.unidade) {
+      produto.focus();
+      throw new Error('Escolha um produto ativo do cadastro no item ' + (indice + 1) + '.');
+    }
+    const unidade = linha.querySelector('[data-i=unid]');
+    if (unidade.value !== material.unidade) {
+      unidade.value = material.unidade;
+      produto.focus();
+      throw new Error('A unidade do item ' + (indice + 1) + ' mudou. Confira a quantidade antes de salvar.');
+    }
+    const campoQtd = linha.querySelector('[data-i=qtd]');
+    const texto = campoQtd.value.trim();
+    const qtd = numeroBR(texto);
+    if (!/^(?:\d+|\d{1,3}(?:\.\d{3})+)(?:,\d+)?$|^\d+\.\d+$/.test(texto) || !Number.isFinite(qtd) || qtd <= 0) {
+      campoQtd.focus();
+      throw new Error('Informe uma quantidade maior que zero no item ' + (indice + 1) + '.');
+    }
+    return { ...original, id: original?.id || crypto.randomUUID(), n: indice + 1, materialId: material.id,
+      descricao: manter ? original.descricao : descricaoMaterialPadrao(material), unid: material.unidade, qtd };
+  });
+}
+
 function novaSolicitacaoInterna() {
-  abrirModal({
+  let osConferida = null;
+  const fundo = abrirModal({
     titulo: 'Nova solicitação',
     largo: true,
     corpo: '<div id="fSC">' +
-      // Vínculo com a O.S. do Mubisys: o PCP importa as O.S. do ERP de hora em
-      // hora para o mesmo banco. Digitou o número, o pedido nasce sabendo o
-      // cliente, o serviço e os materiais — sem redigitar nada.
       '<div class="linha" style="align-items:flex-end">' +
-        campo('Nº da O.S. (opcional)', entrada('osNumero', '', { placeholder: 'ex.: 22826' })) +
-        '<div class="campo"><label>&nbsp;</label><button class="btn" id="scBuscarOS" type="button">🔎 Buscar O.S.</button></div>' +
-      '</div>' +
-      '<div id="scOsInfo"></div>' +
+        campo('Nº da O.S. (opcional)', entrada('osNumero', '', { placeholder: 'Número da O.S.' })) +
+        '<div class="campo"><button class="btn" id="scBuscarOS" type="button">Buscar O.S.</button></div>' +
+      '</div><div id="scOsInfo" role="status"></div>' +
       '<div class="linha">' +
-        campo('Destino', seletor('obraId', obras()[0] && obras()[0].id, obras().map((o) => ({ v: o.id, t: o.nome })))) +
+        campo('Destino', seletor('obraId', obras()[0] && obras()[0].id, obras().map(o => ({v:o.id, t:o.nome})))) +
         campo('Setor', seletor('setor', '', cfgLista('setores'))) +
-        campo('Precisa até', entrada('necessidadeEm', hojeISO(), { tipo: 'date' })) +
-      '</div>' +
-      '<div class="linha">' +
-        campo('Quem está pedindo', entrada('solicitante.nome', S.quem)) +
-        campo('Urgência', seletor('urgencia', 'normal', [{ v: 'normal', t: 'Normal' }, { v: 'urgente', t: 'Urgente' }, { v: 'critica', t: 'Parou a produção' }])) +
-      '</div>' +
-      '<h3>Itens</h3><div id="itensSC">' + linhaItem() + linhaItem() + '</div>' +
-      '<button class="btn pequeno" id="maisItemSC">+ Item</button>' +
-      campo('Observação', areaTexto('justificativa', '')) +
-    '</div>',
+        campo('Precisa até', entrada('necessidadeEm', hojeISO(), {tipo:'date'})) +
+      '</div><div class="linha">' + campoSolicitanteRH() +
+        campo('Urgência', seletor('urgencia', 'normal', [{v:'normal', t:'Normal'}, {v:'urgente', t:'Urgente'}, {v:'critica', t:'Parou a produção'}])) +
+      '</div><h3>Itens solicitados</h3><div id="itensSC"></div>' +
+      '<button class="btn pequeno" type="button" id="maisItemSC">+ Adicionar item</button>' +
+      campo('Observação', areaTexto('justificativa', '')) + '</div>',
     acoes: [
-      { texto: 'Voltar', aoClicar: () => fecharModal() },
-      { texto: 'Criar solicitação', classe: 'primario', aoClicar: (fundo) => {
-        const caixa = fundo.querySelector('#itensSC');
-        const itens = lerItens(caixa, false);
-        if (!itens.length) { toast('Escreva pelo menos um item', 'ruim'); return; }
-        const d = lerCampos(fundo.querySelector('#fSC'));
-        const reg = Object.assign({}, d, {
-          obra: nomeObra(d.obraId),
-          itens,
-          situacao: 'nova',
-          origem: 'painel'
-        });
-        // O.S. vinculada: leva junto o retrato do cliente no momento do pedido.
-        if (_osEncontrada && String(d.osNumero || '').replace(/\D/g, '') === String(_osEncontrada.numero)) {
-          reg.os = _osEncontrada;
-          reg.obra = reg.obra || ('O.S. ' + _osEncontrada.numero + ' — ' + _osEncontrada.cliente);
-        } else { delete reg.osNumero; }
-        reg.historico = historiar(reg, 'Solicitação criada no painel');
-        salvar('sc', reg);
-        fecharEste(fundo); render(); toast('Solicitação criada', 'bom');
-      } }
+      {texto:'Voltar', aoClicar:() => fecharModal()},
+      {texto:'Criar solicitação', classe:'primario', aoClicar:fundo => {
+        const form = fundo.querySelector('#fSC');
+        const solicitante = solicitanteRHSelecionado(form);
+        if (!solicitante) { toast('Consulte o ID do RH e confirme o solicitante.', 'ruim'); return; }
+        const d = lerCampos(form);
+        const numero = String(d.osNumero || '').trim();
+        if (numero && (!osConferida || numero !== String(osConferida.numero))) {
+          form.querySelector('[data-campo=osNumero]').focus();
+          toast('Confira a O.S. em Buscar O.S. ou limpe o número para solicitar sem vínculo.', 'ruim'); return;
+        }
+        delete d.osNumero;
+        try {
+          const itens = lerProdutosSC(form.querySelector('#itensSC'));
+          const reg = {...d, versaoSolicitacao:2, solicitante, itens, obra:nomeObra(d.obraId), situacao:'nova', origem:'painel'};
+          if (numero) {
+            reg.os = osConferida;
+            reg.obra = reg.obra || ('O.S. ' + numero + ' — ' + (osConferida.cliente || ''));
+          }
+          reg.historico = historiar(reg, 'Solicitação criada no painel');
+          salvar('sc', reg);
+        } catch (e) { toast(e.message, 'ruim'); return; }
+        fecharEste(fundo); render(); toast('Solicitação guardada no aparelho para sincronização.', 'bom');
+      }}
     ]
   });
-  const caixa = document.getElementById('itensSC');
-  const ligar = ligarItens(caixa, false);
-  document.getElementById('maisItemSC').addEventListener('click', () => {
-    caixa.insertAdjacentHTML('beforeend', linhaItem());
-    ligar(caixa.lastElementChild);
-  });
-  ligarBuscaOS(caixa, ligar);
+  const form = fundo.querySelector('#fSC');
+  const caixa = form.querySelector('#itensSC');
+  ligarSolicitanteRH(form);
+  adicionarLinhaProdutoSC(caixa);
+  form.querySelector('#maisItemSC').onclick = () => adicionarLinhaProdutoSC(caixa).querySelector('select').focus();
+  ligarBuscaOS(form, caixa, os => { osConferida = os; });
 }
 
-// Estado da última O.S. encontrada (vale só enquanto o modal está aberto).
-let _osEncontrada = null;
-
-function ligarBuscaOS(caixaItens, ligarItem) {
-  const btn = document.getElementById('scBuscarOS');
-  if (!btn) return;
-  _osEncontrada = null;
+function ligarBuscaOS(form, caixaItens, atualizarVinculo) {
+  const btn = form.querySelector('#scBuscarOS');
+  const numeroInput = form.querySelector('[data-campo=osNumero]');
+  const info = form.querySelector('#scOsInfo');
+  let revisao = 0;
+  numeroInput.addEventListener('input', () => {
+    revisao++; atualizarVinculo(null); info.replaceChildren(); btn.disabled = false;
+  });
   btn.addEventListener('click', async () => {
-    const campoNum = document.querySelector('#fSC [data-campo="osNumero"]');
-    const info = document.getElementById('scOsInfo');
-    const numero = String((campoNum && campoNum.value) || '').replace(/\D/g, '');
-    if (!numero) { info.innerHTML = '<div class="aviso ruim">Digite o número da O.S.</div>'; return; }
-    info.innerHTML = '<div class="aviso info">Buscando O.S. ' + esc(numero) + '…</div>';
-    btn.disabled = true;
+    const numero = numeroInput.value.trim();
+    const versao = ++revisao;
+    atualizarVinculo(null);
+    if (!/^\d+$/.test(numero)) { info.textContent = 'Digite apenas o número da O.S.'; return; }
+    info.textContent = 'Buscando O.S. ' + numero + '…'; btn.disabled = true;
     try {
-      const r = await api('buscarOS', { numero });
-      btn.disabled = false;
-      if (!r.os) { _osEncontrada = null; info.innerHTML = '<div class="aviso ruim">O.S. ' + esc(numero) + ' não encontrada (o PCP importa do Mubisys de hora em hora).</div>'; return; }
-      _osEncontrada = r.os;
+      const r = await api('buscarOS', {numero});
+      if (versao !== revisao || !form.isConnected) return;
+      if (!r.ok) throw new Error(r.error || 'Falha ao buscar a O.S.');
+      if (!r.os || String(r.os.numero) !== numero) { info.textContent = 'O.S. não encontrada no PCP.'; return; }
+      atualizarVinculo(r.os);
       const itens = r.os.itens || [];
-      info.innerHTML =
-        '<div class="aviso bom" style="text-align:left">' +
-          '<strong>O.S. ' + esc(r.os.numero) + ' — ' + esc(r.os.cliente || 'sem cliente') + '</strong><br>' +
-          '<small>Fonte: PCP · ' + (r.os.atualizadoPCPEm ? 'registro atualizado em ' + esc(fmt.dataHora(r.os.atualizadoPCPEm)) : 'data de atualização não informada') + '. Horário da importação do ERP não informado.</small><br>' +
-          (r.os.servico ? esc(r.os.servico) + '<br>' : '') +
-          (r.os.endereco ? '<small>' + esc(r.os.endereco) + '</small><br>' : '') +
-          (itens.length ? '<small>' + itens.length + ' item(ns) na O.S.</small> ' +
-            '<button class="btn pequeno" id="scUsarItens" type="button">Usar itens da O.S.</button>' : '') +
-        '</div>';
-      const usar = document.getElementById('scUsarItens');
-      if (usar) usar.addEventListener('click', () => {
-        // Os itens da O.S. viram linhas do pedido — quem pede ajusta o que
-        // precisa comprar (matéria-prima nem sempre é o item vendido inteiro).
-        for (const i of itens) {
-          caixaItens.insertAdjacentHTML('beforeend', linhaItem());
-          const li = caixaItens.lastElementChild;
-          ligarItem(li);
-          const desc = li.querySelector('[data-i="descricao"]');
-          const qtd = li.querySelector('[data-i="qtd"]');
-          if (desc) desc.value = (i.descricao || '') + (i.medidas ? ' (' + i.medidas + ')' : '');
-          if (qtd && i.qtde) qtd.value = i.qtde;
-        }
-        usar.disabled = true; usar.textContent = 'Itens copiados ✓';
-      });
+      info.innerHTML = '<div class="aviso bom" style="text-align:left"><strong>O.S. ' + esc(r.os.numero) + ' — ' + esc(r.os.cliente || 'sem cliente') + '</strong><br>' +
+        '<small>Fonte: PCP · ' + (r.os.atualizadoPCPEm ? 'registro atualizado em ' + esc(fmt.dataHora(r.os.atualizadoPCPEm)) : 'data de atualização não informada') + '. Horário da importação do ERP não informado.</small><br>' +
+        (r.os.servico ? esc(r.os.servico) + '<br>' : '') + (r.os.endereco ? '<small>' + esc(r.os.endereco) + '</small><br>' : '') +
+        (itens.length ? '<small>' + itens.length + ' item(ns) na O.S.</small> <button class="btn pequeno" id="scUsarItens" type="button">Usar itens da O.S.</button>' : '') + '</div>';
+      const usar = info.querySelector('#scUsarItens');
+      if (usar) usar.onclick = () => {
+        const unica = caixaItens.children.length === 1 && caixaItens.firstElementChild;
+        if (unica && !unica.querySelector('[data-i=materialId]').value && !unica.querySelector('[data-i=qtd]').value) unica.remove();
+        for (const item of itens) adicionarLinhaProdutoSC(caixaItens, item);
+        usar.disabled = true; usar.textContent = 'Escolha o produto cadastrado para cada item';
+      };
     } catch (e) {
-      btn.disabled = false;
-      _osEncontrada = null;
-      info.innerHTML = '<div class="aviso ruim">' + esc(e.message || 'Falha ao buscar a O.S.') + '</div>';
-    }
+      if (versao === revisao && form.isConnected) info.textContent = e.message || 'Falha ao buscar a O.S.';
+    } finally { if (versao === revisao) btn.disabled = false; }
   });
 }
 
@@ -438,8 +501,9 @@ function htmlItensSC(s) {
 function editarItensSC(s) {
   const caixa = document.getElementById('itensSC');
   if (!caixa) return;
+  const catalogo = s.versaoSolicitacao === 2;
   caixa.innerHTML =
-    '<div id="linhasSC">' + (s.itens || []).map((i) => linhaItem(i)).join('') + '</div>' +
+    '<div id="linhasSC">' + (catalogo ? '' : (s.itens || []).map((i) => linhaItem(i)).join('')) + '</div>' +
     '<div class="barra-acoes" style="margin-top:8px">' +
       '<button class="btn pequeno" id="scMaisItem" type="button">+ Item</button>' +
       '<button class="btn primario pequeno" id="scSalvarItens" type="button">Salvar ajuste</button>' +
@@ -449,19 +513,24 @@ function editarItensSC(s) {
 
   const linhas = document.getElementById('linhasSC');
   // ligarItens já liga as linhas que existem e devolve o ligador das novas.
-  const ligar = ligarItens(linhas, false);
+  const ligar = catalogo ? null : ligarItens(linhas, false);
+  if (catalogo) for (const i of s.itens || []) adicionarLinhaProdutoSC(linhas,null,i);
   document.getElementById('scMaisItem').addEventListener('click', () => {
+    if (catalogo) { adicionarLinhaProdutoSC(linhas).querySelector('select').focus(); return; }
     linhas.insertAdjacentHTML('beforeend', linhaItem());
     ligar(linhas.lastElementChild);
     linhas.lastElementChild.querySelector('input').focus();
   });
   document.getElementById('scCancelarItens').addEventListener('click', () => { caixa.innerHTML = htmlItensSC(s); });
   document.getElementById('scSalvarItens').addEventListener('click', () => {
-    const novos = lerItens(linhas, false);
+    let novos;
+    try { novos = catalogo ? lerProdutosSC(linhas, s.itens) : lerItens(linhas, false); }
+    catch (e) { toast(e.message, 'ruim'); return; }
     if (!novos.length) { toast('Deixe pelo menos um item', 'ruim'); return; }
     const antes = (s.itens || []).map((i) => fmt.numero(i.qtd) + ' ' + (i.unid || '') + ' ' + i.descricao);
     const depois = novos.map((i) => fmt.numero(i.qtd) + ' ' + (i.unid || '') + ' ' + i.descricao);
-    if (antes.join('|') === depois.join('|')) { caixa.innerHTML = htmlItensSC(s); return; }
+    const mesmosIds = (s.itens || []).every((item, i) => item.id === novos[i]?.id && (item.materialId || '') === (novos[i]?.materialId || ''));
+    if (mesmosIds && antes.join('|') === depois.join('|')) { caixa.innerHTML = htmlItensSC(s); return; }
 
     // Guarda no item o texto original de quem pediu -- só na primeira vez, para
     // um segundo ajuste não apagar o pedido de verdade.
@@ -643,16 +712,27 @@ function unidadesCompativeisSaldo(a, b) {
   const esquerda = String(a || '').trim().toLowerCase(), direita = String(b || '').trim().toLowerCase();
   return !esquerda || !direita || esquerda === direita;
 }
-function saldoScPorItem(sc) {
-  const ordens = lista('oc').filter(o => !o.apagadoEm && o.situacao !== 'cancelada');
+function vinculaItemOC(sc, item, oc, linha) {
+  if (sc.id == null || item.id == null) return false;
+  if (linha.origemScId || linha.origemScItemId) return String(linha.origemScId) === String(sc.id) && String(linha.origemScItemId) === String(item.id);
+  if (linha.id == null || String(linha.id) !== String(item.id)) return false;
+  if (oc.scIds?.length) return oc.scIds.some(id => String(id) === String(sc.id));
+  return (sc.ocIds || []).some(id => String(id) === String(oc.id));
+}
+function ordemDaSolicitacao(sc, oc) {
+  const linhas = oc.itens || [];
+  if (linhas.some(i => i.origemScId === sc.id)) return true;
+  if (linhas.length && linhas.every(i => i.origemScId || i.origemScItemId)) return false;
+  if (oc.scIds?.length) return oc.scIds.includes(sc.id);
+  return (sc.ocIds || []).includes(oc.id) && linhas.some(linha => (sc.itens || []).some(item => vinculaItemOC(sc,item,oc,linha)));
+}
+function saldoScPorItem(sc, ordens = lista('oc').filter(o => !o.apagadoEm && o.situacao !== 'cancelada')) {
   return (sc.itens || []).map(item => {
     const pedido = Math.max(0, Number(item.qtd) || 0);
     let comprado = 0, recebido = 0;
     for (const o of ordens) {
       for (const i of (o.itens || [])) {
-        const explicito = String(i.origemScId || '') === String(sc.id) && String(i.origemScItemId || '') === String(item.id);
-        const legadoExato = !i.origemScId && !i.origemScItemId && (o.scIds || []).some(id => String(id) === String(sc.id)) && i.id != null && item.id != null && String(i.id) === String(item.id);
-        if (!explicito && !legadoExato) continue;
+        if (!vinculaItemOC(sc, item, o, i)) continue;
         if (!unidadesCompativeisSaldo(i.unid, item.unid)) continue;
         const entregue = Math.min(Math.max(0, Number(i.qtd) || 0), Math.max(0, jaRecebido(o, i.id)));
         recebido += entregue;
@@ -673,9 +753,9 @@ function itensPendentesSC(sc) {
    deixava em "Em compra" sem nenhuma compra. */
 function recalcularSC(scId, motivo) {
   const sc = achar('sc', scId);
-  if (!sc || sc.apagadoEm || sc.situacao === 'recusada') return;
+  if (!sc || sc.apagadoEm || ['recusada', 'cancelada'].includes(sc.situacao)) return;
 
-  const ocs = lista('oc').filter(o => !o.apagadoEm && o.situacao !== 'cancelada' && ((sc.ocIds || []).includes(o.id) || (o.scIds || []).includes(sc.id) || (o.itens || []).some(i => i.origemScId === sc.id)));
+  const ocs = lista('oc').filter(o => !o.apagadoEm && o.situacao !== 'cancelada' && ordemDaSolicitacao(sc,o));
   // 'aprovada' entra na lista dos que NÃO seguram: a cotação aprovada já virou
   // ordem, seu papel acabou. Sem isso, cancelar a compra devolvia a solicitação
   // para "Em cotação" — e lá ela sumia da fila de quem decide, esperando uma
@@ -707,11 +787,20 @@ function linhaTempo(historico) {
    ORDENS DE COMPRA
    ══════════════════════════════════════════════════════════════════════════ */
 function correspondeBuscaOC(o, busca) {
-  return chaveNome([o.codigo, o.fornecedor?.nome, o.fornecedor?.cnpj, o.obra || nomeObra(o.obraId), o.os?.numero, o.os?.cliente, ...(o.itens || []).map(i => i.descricao)].join(' ')).includes(chaveNome(busca));
+  const termo = chaveNome(busca);
+  if (!termo) return true;
+  const origens = new Set([...(o.scIds || []), ...(o.itens || []).map(i => i.origemScId).filter(Boolean)]);
+  const osSolicitacoes = [...origens].flatMap(id => {
+    const sc = achar('sc', id);
+    return sc && !sc.apagadoEm ? [sc.os?.numero, sc.os?.cliente] : [];
+  });
+  const campos = [o.codigo, o.fornecedor?.nome, o.fornecedor?.cnpj, o.obra || nomeObra(o.obraId), o.os?.numero,
+    o.os?.cliente, ...osSolicitacoes, ...(o.itens || []).map(i => i.descricao)];
+  return chaveNome(campos.filter(Boolean).join(' ')).includes(termo);
 }
 
 TELAS.compras = function (el, args) {
-  if (args[0] === 'nova') return editorOC(el, null, args[1]);
+  if (args[0] === 'nova') return editorOC(el, null, args[1], args[2]);
   if (args[0] && args[1] === 'editar') return editorOC(el, args[0]);
   if (args[0]) return telaOC(el, args[0]);
 
@@ -725,7 +814,7 @@ TELAS.compras = function (el, args) {
   const somaAberta = todas.filter((o) => ['emitida', 'enviada', 'confirmada', 'transito', 'parcial'].includes(o.situacao))
     .reduce((s, o) => s + (Number(o.totalLiquido) || 0), 0);
 
-  cabecalho('Ordens de compra', fmt.brl(somaAberta) + ' em aberto',
+  cabecalho('Ordens de compra', fmt.brl(somaAberta) + ' · valor integral das ordens abertas, em todos os períodos',
     '<a class="btn primario" href="#/compras/nova">+ Nova ordem de compra</a>');
 
   el.innerHTML =
@@ -794,19 +883,48 @@ function buscarFornecedorMubiOC(aoSelecionar){
   busca.oninput=desenhar;mais.onclick=carregar;carregar();
 }
 
+// Os dois campos editam a mesma previsão. Datas HTML usam dias civis em UTC.
+function ligarPrazoEmDiasOC(raiz) {
+  const emissao = raiz.querySelector('[data-campo="dataEmissao"]');
+  const previsao = raiz.querySelector('[data-campo="entregaPrevista"]');
+  const dias = raiz.querySelector('#ocPrazoDias');
+  const milissegundosDia = 86400000;
+  function lerPrazo() {
+    const intervalo = (previsao.valueAsNumber - emissao.valueAsNumber) / milissegundosDia;
+    dias.value = Number.isInteger(intervalo) && intervalo >= 0 ? String(intervalo) : '';
+  }
+  function calcularData() {
+    if (!dias.value) { previsao.value = ''; return; }
+    if (!dias.validity.valid || !Number.isFinite(emissao.valueAsNumber)) return;
+    previsao.valueAsNumber = emissao.valueAsNumber + dias.valueAsNumber * milissegundosDia;
+  }
+  dias.addEventListener('input', calcularData);
+  previsao.addEventListener('input', lerPrazo);
+  emissao.addEventListener('input', () => dias.value ? calcularData() : lerPrazo());
+  lerPrazo();
+}
+
 /* ── Editor da OC ──────────────────────────────────────────────────────────── */
-function editorOC(el, id, scId) {
+function editorOC(el, id, scId, itemScId) {
   S.formAberto = true;
   S.scPuxadas = [];
   const existente = id ? achar('oc', id) : null;
   const sc = scId ? achar('sc', scId) : null;
+  const pendentes = sc ? itensPendentesSC(sc) : [];
+  const selecionados = itemScId ? pendentes.filter(i => String(i.origemScItemId) === itemScId) : pendentes;
+  if (itemScId && (!sc || ['recusada', 'cancelada', 'atendida'].includes(sc.situacao) || !selecionados.length)) {
+    S.formAberto = false;
+    cabecalho('Item indisponível para compra', '');
+    el.innerHTML = '<p class="aviso info">Este item já foi coberto ou a solicitação foi encerrada.</p><a class="btn" href="#/acompanhamento">Voltar ao acompanhamento</a>';
+    return;
+  }
   const oc = existente || {
     obraId: (sc && sc.obraId) || (obras()[0] || {}).id,
     dataEmissao: hojeISO(),
     modalidade: 'CIF',
     notaFiscalObrigatoria: true,
     situacao: 'rascunho',
-    itens: sc ? itensPendentesSC(sc).map(i => ({ ...i, preco: 0 })) : [],
+    itens: selecionados.map(i => ({ ...i, preco: 0 })),
     scIds: sc ? [sc.id] : [],
     os: sc?.os ? { ...sc.os } : undefined,
     frete: 0, seguro: 0, desconto: 0, temDifal: false, difalValor: 0
@@ -881,6 +999,7 @@ function editorOC(el, id, scId) {
           campo('Destino', seletor('obraId', oc.obraId, obras().map((o) => ({ v: o.id, t: o.nome })))) +
           campo('Data de emissão', entrada('dataEmissao', oc.dataEmissao, { tipo: 'date' })) +
           campo('Transportadora prevista', seletor('transportadoraId', oc.transportadoraId, opcoesRede('transp'), 'Ainda não definida')) +
+          campo('Prazo em dias corridos', '<input id="ocPrazoDias" type="number" min="0" max="99999" step="1" inputmode="numeric" aria-label="Prazo em dias corridos">') +
           campo('Entrega prevista', entrada('entregaPrevista', oc.entregaPrevista, { tipo: 'date' })) +
         '</div>' +
         // Vincular a O.S. é OPCIONAL — compra de estoque não tem O.S. nenhuma.
@@ -923,6 +1042,7 @@ function editorOC(el, id, scId) {
 
       '<div class="cartao">' +
         '<h3>📋 Itens</h3>' +
+        (itemScId ? '<p class="legenda">Informe a quantidade desta compra. O restante continua disponível na solicitação.</p>' : '') +
         '<div id="itensOC" data-recalcula="1">' + oc.itens.map((i) => linhaItem(i, true)).join('') + '</div>' +
         '<div class="barra-acoes">' +
           '<button class="btn pequeno" id="maisItem">+ Item</button>' +
@@ -965,6 +1085,7 @@ function editorOC(el, id, scId) {
       '</div>' +
     '</div>';
 
+  ligarPrazoEmDiasOC(el);
   const caixa = document.getElementById('itensOC');
   const ligar = ligarItens(caixa, true);
   document.getElementById('maisItem').addEventListener('click', () => {
@@ -1078,11 +1199,24 @@ function editorOC(el, id, scId) {
     botaoSalvar.disabled = true;
     try {
     el.querySelector('#ocErro').hidden = true;
+    const prazoDias = el.querySelector('#ocPrazoDias');
+    if (!prazoDias.validity.valid) { erroOC('Informe um prazo válido em dias inteiros.', prazoDias); return; }
+    if (prazoDias.value && !el.querySelector('[data-campo="dataEmissao"]').value) {
+      erroOC('Informe a data de emissão para calcular a previsão de entrega.', el.querySelector('[data-campo="dataEmissao"]')); return;
+    }
     const d = lerCampos(document.getElementById('fOC'));
     const itens = lerItens(caixa, true);
     if (!itens.length) { erroOC('Inclua pelo menos um item com descrição.', caixa.querySelector('[data-i=descricao]')); return; }
     const invalido = itens.find(i => !Number.isFinite(i.qtd) || i.qtd <= 0 || !Number.isFinite(i.preco) || i.preco < 0);
     if (invalido) { erroOC('Confira quantidade e preço de ' + invalido.descricao + ': a quantidade deve ser maior que zero e o preço não pode ser negativo.'); return; }
+    if (itemScId && !oc.id) {
+      const atual = achar('sc', scId);
+      const saldo = atual && !['cancelada','recusada','atendida'].includes(atual.situacao) && itensPendentesSC(atual).find(i => String(i.origemScItemId) === itemScId);
+      const vinculados = itens.filter(i => String(i.origemScId) === String(scId) && String(i.origemScItemId) === itemScId);
+      if (!saldo || !vinculados.length || vinculados.some(i => !unidadesCompativeisSaldo(i.unid,saldo.unid)) || vinculados.reduce((n,i) => n+i.qtd,0) > saldo.qtd + 0.001) {
+        erroOC('Confira o item e a quantidade disponível na solicitação antes de salvar.'); return;
+      }
+    }
     const baseRecebida = existente && (achar('oc', existente.id) || existente);
     const unidadeAlterada = baseRecebida && itens.find(i => {
       const antes = (baseRecebida.itens || []).find(x => x.id === i.id);
@@ -1161,7 +1295,7 @@ function editorOC(el, id, scId) {
 
     for (const sid of ligadas) {
       const s = achar('sc', sid);
-      if (!s) continue;
+      if (!s || s.apagadoEm || ['recusada','cancelada'].includes(s.situacao)) continue;
       const ocIds = Array.from(new Set([...(s.ocIds || []), salvo.id]));
       // "Em compra" e não "atendida": o material ainda não chegou, e pode ter
       // sobrado item da solicitação para uma segunda ordem. 'atendida' só no
@@ -1241,20 +1375,24 @@ function puxarDeSolicitacoes(caixa, ligar) {
       { texto: 'Trazer marcados', classe: 'primario', aoClicar: (fundo) => {
         const marcados = Array.from(fundo.querySelectorAll('input[type=checkbox]:checked'));
         if (!marcados.length) { toast('Marque pelo menos um item', 'ruim'); return; }
+        const origensInseridas = [];
         for (const c of marcados) {
           const s = achar('sc', c.dataset.sc);
           const it = s && itensPendentesSC(s).find(i => String(i.id) === c.dataset.scitem);
           if (!it) continue;
-          if (Array.from(caixa.querySelectorAll('[data-item]')).some(l => l.dataset.origemScId === String(s.id) && l.dataset.origemScItemId === String(it.id))) { toast('Este item já está no formulário: ' + it.descricao, 'info'); continue; }
+          if (Array.from(caixa.querySelectorAll('[data-item]')).some(l => l.dataset.origemScId === String(s.id) && l.dataset.origemScItemId === String(it.id))) continue;
           caixa.insertAdjacentHTML('beforeend', linhaItem({ origemScId:s.id, origemScItemId:it.id, materialId:it.materialId||'', descricao: it.descricao, unid: it.unid, qtd: it.qtd }, true));
           ligar(caixa.lastElementChild);
+          origensInseridas.push(s.id);
         }
+        if (!origensInseridas.length) { toast('Nenhum item novo disponível para incluir.', 'info'); return; }
         // Guarda a ligação para marcar as solicitações como atendidas ao salvar.
-        S.scPuxadas = Array.from(new Set([...(S.scPuxadas || []), ...marcados.map((c) => c.dataset.sc)]));
+        S.scPuxadas = Array.from(new Set([...(S.scPuxadas || []), ...origensInseridas]));
         fecharEste(fundo);
         recalcularOC();
         document.getElementById('fOC')?.dispatchEvent(new Event('change', { bubbles: true }));
-        toast(marcados.length + ' item(ns) trazido(s)', 'bom');
+        const ignorados = marcados.length - origensInseridas.length;
+        toast(origensInseridas.length + ' item(ns) incluído(s)' + (ignorados ? ' · ' + ignorados + ' já presente(s) ou indisponível(is)' : ''), 'bom');
       } }
     ]
   });
@@ -2103,9 +2241,10 @@ function jaRecebido(o, itemId) {
   }, 0);
 }
 
-function htmlItensRecebimento(o) {
+function htmlItensRecebimento(o, apenasItemId) {
   return '<div class="recebimento-itens">' + (o.itens || []).map((i, indice) => {
     const ja = jaRecebido(o, i.id), falta = Math.max(0, (Number(i.qtd) || 0) - ja);
+    if (apenasItemId != null && String(i.id) !== String(apenasItemId)) return '';
     const campoId = 'recQuantidade' + indice;
     return '<article class="recebimento-item"><div class="recebimento-descricao"><strong>' + esc(i.descricao) + '</strong>' +
       '<dl class="recebimento-saldos"><div><dt>Pedido</dt><dd>' + fmt.numero(i.qtd) + ' ' + esc(i.unid || '') + '</dd></div>' +
@@ -2116,7 +2255,7 @@ function htmlItensRecebimento(o) {
   }).join('') + '</div>';
 }
 
-function telaReceberOC(o) {
+function telaReceberOC(o, apenasItemId) {
   if (!o) return;
   const fotos = [];
   let registrandoRecebimento = false;
@@ -2134,7 +2273,7 @@ function telaReceberOC(o) {
       '<div id="fRec">' +
         '<button type="button" class="btn" id="recPreencherSaldo">Preencher todo o saldo conferido</button>' +
         '<p class="legenda" id="recResumo" role="status">Nenhum item preenchido. Informe somente o que chegou.</p>' +
-        htmlItensRecebimento(o) +
+        htmlItensRecebimento(o, apenasItemId) +
         '<div id="recErro" class="aviso ruim" role="alert" hidden></div>' +
         '<div class="linha" style="margin-top:12px">' +
           campo('Nota fiscal nº', entrada('nf', o.nf || '')) +

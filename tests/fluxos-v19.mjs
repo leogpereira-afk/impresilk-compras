@@ -20,6 +20,21 @@ const cot={id:'c1',situacao:'aberta',scIds:['s1'],itens:[{...sc.itens[0],origemS
 const oc={id:'o1',situacao:'confirmada',scIds:['s1'],fornecedorId:'forn1',fornecedor:{nome:'Fornecedor A'},itens:[{...cot.itens[0],preco:10}],recebimentos:[]};
 let checks=0,failures=0;
 async function test(n,fn){try{await fn();checks++;console.log('✓ '+n);}catch(e){failures++;console.error('✗ '+n+' — '+e.message);}}
+await test('Comprar parcialmente mantém o produto da solicitação, inclusive no montador de variações', () => {
+  const pedido = clone(sc);
+  pedido.itens[0].materialId = 'chapa-a';
+  const w = cliente({sc:[pedido], oc:[], mat:[{id:'chapa-a', nome:'Chapa A', unidade:'un'}]});
+  const root = w.document.querySelector('main');
+  root.id = 'itensOC';
+  root.innerHTML = w.linhaItem(w.itensPendentesSC(pedido)[0], true);
+  w.S.ocEditando = {};
+  w.ligarItens(root, true);
+  for (const campo of ['[data-i=materialId]', '[data-i=unid]', '[data-montar-produto]']) assert.equal(root.querySelector(campo).disabled, true, campo);
+  assert.equal(root.querySelector('[data-i=qtd]').disabled,false);
+  root.querySelector('[data-i=qtd]').value = '3';
+  assert.equal(w.lerItens(root,true)[0].materialId,'chapa-a');
+  assert.equal(w.lerItens(root,true)[0].qtd,3);
+});
 await test('Escolher cotação bloqueia saldo já comprado por OC direta',async()=>{const w=cliente({sc:[sc],cot:[cot],oc:[oc]});await w.escolherFornecedor(w.S.reg.cot[0],'f1');assert.equal(w.gravacoes.length,0);assert(w.toasts.some(t=>/saldo|comprad/i.test(t)));});
 await test('Escolher proposta reconfere o saldo após o diálogo',async()=>{const w=cliente({sc:[sc],cot:[cot],oc:[]});w.perguntar=async()=>{w.S.reg.oc.push(clone(oc));return 'Melhor preço';};await w.escolherFornecedor(w.S.reg.cot[0],'f1');assert.equal(w.gravacoes.length,0);});
 await test('Cotação reduzida na SC não compra a quantidade antiga',async()=>{const s=clone(sc);s.itens[0].qtd=3;const w=cliente({sc:[s],cot:[cot],oc:[]});await w.escolherFornecedor(w.S.reg.cot[0],'f1');assert.equal(w.gravacoes.length,0);});

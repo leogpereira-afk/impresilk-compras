@@ -68,17 +68,28 @@ export function totalRecebido(oc: any, itemId: string): number {
     .filter((i: any) => i.itemId === itemId).reduce((t: number, i: any) => t + (Number(i.qtd) || 0), 0), 0);
 }
 
+function vinculaItemOC(sc: any, item: any, oc: any, linha: any) {
+  if (sc.id == null || item.id == null) return false;
+  if (linha.origemScId || linha.origemScItemId) return linha.origemScId === sc.id && linha.origemScItemId === item.id;
+  if (linha.id !== item.id) return false;
+  return oc.scIds?.length ? oc.scIds.includes(sc.id) : (sc.ocIds || []).includes(oc.id);
+}
+export function ordemDaSolicitacao(sc: any, oc: any): boolean {
+  const linhas = oc.itens || [];
+  if (linhas.some((i: any) => i.origemScId === sc.id)) return true;
+  if (linhas.length && linhas.every((i: any) => i.origemScId || i.origemScItemId)) return false;
+  if (oc.scIds?.length) return oc.scIds.includes(sc.id);
+  return (sc.ocIds || []).includes(oc.id) && linhas.some((linha: any) => (sc.itens || []).some((item: any) => vinculaItemOC(sc,item,oc,linha)));
+}
+
 // Só conta vínculos explícitos; nomes iguais nunca bastam para baixar saldo.
 // IDs preservados no fluxo antigo continuam compatíveis.
 export function saldoSolicitacao(sc: any, ordens: any[]) {
-  const ativas = ordens.filter(o => o && !o.apagadoEm && o.situacao !== "cancelada" &&
-    ((sc.ocIds || []).includes(o.id) || (o.scIds || []).includes(sc.id) || (o.itens || []).some((i: any) => i.origemScId === sc.id)));
+  const ativas = ordens.filter(o => o && !o.apagadoEm && o.situacao !== "cancelada" && ordemDaSolicitacao(sc,o));
   return (sc.itens || []).map((i: any) => {
     let recebido = 0;
     for (const o of ativas) for (const item of (o.itens || [])) {
-      const explicito = item.origemScId === sc.id && item.origemScItemId === i.id;
-      const legado = !item.origemScId && !item.origemScItemId && item.id === i.id;
-      if (!explicito && !legado) continue;
+      if (!vinculaItemOC(sc, i, o, item)) continue;
       const unidadePedido = String(i.unid || "").trim().toLowerCase();
       const unidadeCompra = String(item.unid || "").trim().toLowerCase();
       if (unidadePedido && unidadeCompra && unidadePedido !== unidadeCompra) continue;
@@ -91,8 +102,7 @@ export function saldoSolicitacao(sc: any, ordens: any[]) {
 
 export function situacaoSolicitacao(sc: any, ordens: any[], cotacoes: any[]): string {
   if (sc.apagadoEm || ["recusada", "cancelada"].includes(sc.situacao)) return sc.situacao;
-  const ocs = ordens.filter(o => o && !o.apagadoEm && o.situacao !== "cancelada" &&
-    ((sc.ocIds || []).includes(o.id) || (o.scIds || []).includes(sc.id) || (o.itens || []).some((i: any) => i.origemScId === sc.id)));
+  const ocs = ordens.filter(o => o && !o.apagadoEm && o.situacao !== "cancelada" && ordemDaSolicitacao(sc,o));
   if (ocs.length) {
     const saldos = saldoSolicitacao(sc, ocs);
     return saldos.length && saldos.every((s: any) => s.saldo <= 0.001) ? "atendida" : "em_compra";
@@ -117,9 +127,7 @@ export function validarCompromissos(col: string, novo: any, antigo: any, context
   const depois = contexto.filter(r => !(r._col === col && r.id === novo.id)).concat([{ ...novo, _col: col }]);
   const ordens = (lista: any[]) => lista.filter(r => r._col === 'oc');
   const somaSC = (sc: any, item: any, lista: any[]) => ordens(lista).reduce((s, o) => s + (o.itens || []).reduce((n: number, i: any) => {
-    const explicito = i.origemScId === sc.id && i.origemScItemId === item.id;
-    const legado = !i.origemScId && !i.origemScItemId && i.id === item.id && ((o.scIds || []).includes(sc.id) || (sc.ocIds || []).includes(o.id));
-    return n + ((explicito || legado) && unidadeCompativel(i.unid, item.unid) ? comprometidoItem(o, i) : 0);
+    return n + (vinculaItemOC(sc, item, o, i) && unidadeCompativel(i.unid, item.unid) ? comprometidoItem(o, i) : 0);
   }, 0), 0);
   if (col === 'sc' && antigo) for (const item of antigo.itens || []) {
     if (somaSC(antigo, item, antes) <= 0.001) continue;
@@ -128,6 +136,21 @@ export function validarCompromissos(col: string, novo: any, antigo: any, context
   }
   for (const sc of depois.filter(r => r._col === 'sc' && !r.apagadoEm)) for (const item of (sc.itens || [])) {
     const atual = somaSC(sc, item, depois), anterior = somaSC(sc, item, antes);
+    if (col === 'oc' && ['recusada','cancelada'].includes(sc.situacao)) {
+      exigir(atual <= anterior + 0.001, 'A solicitação foi recusada ou cancelada. Atualize antes de comprar.');
+    }
+    if (col === 'oc' && item.materialId && !novo.apagadoEm && novo.situacao !== 'cancelada') {
+      for (const linha of novo.itens) {
+        if (!vinculaItemOC(sc, item, novo, linha) || linha.materialId === item.materialId) continue;
+        // OC de antes do vínculo obrigatório: permite receber e concluir o que
+        // já existia, sem criar nem ampliar uma compra com o produto incorreto.
+        const anteriorLinha = antigo?.itens?.find((i: any) => i.id === linha.id);
+        const preservada = anteriorLinha && vinculaItemOC(sc, item, antigo, anteriorLinha)
+          && String(anteriorLinha.materialId || '') === String(linha.materialId || '')
+          && comprometidoItem(novo,linha) <= comprometidoItem(antigo,anteriorLinha) + 0.001;
+        exigir(preservada, 'O produto da compra deve ser o mesmo cadastrado no item da solicitação.');
+      }
+    }
     const itemAntigo = antes.find(r => r._col === 'sc' && r.id === sc.id)?.itens?.find((i: any) => i.id === item.id);
     const reduziu = col === 'sc' && sc.id === novo.id && itemAntigo && item.qtd < itemAntigo.qtd;
     exigir(!(atual > item.qtd + 0.001 && (atual > anterior + 0.001 || reduziu)), 'O saldo desta solicitação já foi comprometido por outra compra. Atualize e compre somente o saldo disponível.');
