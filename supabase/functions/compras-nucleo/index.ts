@@ -176,6 +176,54 @@ function solicitacoesVinculadas(col: string, registro: any, contexto: any[], ant
   return [...ids];
 }
 
+// Para identificar o dono da O.S., basta um vínculo de documento. Ele pode
+// ter sido gravado em um só sentido e sobreviver até num pedido sem itens.
+function temSolicitacaoOrigemOS(tipo: string, registro: any, contexto: any[]): boolean {
+  if (tipo === "sc") return false;
+  const solicitacoes = contexto.filter(r => r._col === "sc" && !r.apagadoEm);
+  const apontaSC = (documento: any) => documento.scIds?.some(Boolean) || documento.itens?.some((i: any) => i?.origemScId);
+  if (apontaSC(registro) || (tipo === "oc" && solicitacoes.some(s => s.ocIds?.includes(registro.id)))) return true;
+  const cotacoes = contexto.filter(r => r._col === "cot" && !r.apagadoEm);
+  const fila = tipo === "cot" ? [registro.id] : [registro.cotacaoId, ...cotacoes.filter(c => c.ocId === registro.id).map(c => c.id)];
+  const vistas = new Set<string>();
+  while (fila.length) {
+    const id = fila.pop();
+    if (!id || vistas.has(id)) continue;
+    vistas.add(id);
+    if (solicitacoes.some(sc => sc.cotIds?.includes(id))) return true;
+    const cot = cotacoes.find(c => c.id === id);
+    if (cot) {
+      if (apontaSC(cot)) return true;
+      fila.push(cot.cotacaoOrigemId);
+    }
+  }
+  return false;
+}
+
+class ErroConferencia extends Error {
+  status: number;
+  constructor(message: string, status: number) { super(message); this.status = status; }
+}
+
+async function consultarOSPCP(numero: string) {
+  const { data, error } = await db.from("pcp_registros").select("registro, atualizado_em")
+    .eq("colecao", "os").eq("apagado", false).eq("registro->>numero", numero).limit(2);
+  if (error || !Array.isArray(data)) throw new ErroConferencia("Não foi possível consultar a base do PCP.", 503);
+  if (!data.length) return null;
+  if (data.length !== 1) throw new ErroConferencia("Há mais de uma O.S. ativa com esse número no PCP. Confira o cadastro.", 409);
+  const r = data[0].registro;
+  if (String(r?.numero ?? "") !== numero) throw new ErroConferencia("O PCP não confirmou o número da O.S.", 503);
+  return {
+    numero, origemConsulta: "PCP · referência do Mubisys", atualizadoPCPEm: data[0].atualizado_em || null,
+    cliente: String(r.cliente ?? ""), contato: String(r.contato ?? ""), whatsapp: String(r.whatsapp ?? ""),
+    endereco: String(r.endereco ?? ""), servico: String(r.servico ?? ""), vendedor: String(r.vendedor ?? ""),
+    previsaoEntrega: String(r.previsaoEntrega ?? ""),
+    itens: Array.isArray(r.itens) ? r.itens.map((i: any) => ({
+      descricao: String(i?.descricao ?? i?.item ?? ""), qtde: Number(i?.qtde ?? 0) || 0, medidas: String(i?.medidas ?? ""),
+    })) : [],
+  };
+}
+
 // O RH guarda o ID atual em registros/colaboradores. O apelido é o login
 // único da ficha. O campo livre de nome do pedido nunca identifica uma pessoa.
 async function pessoaRH(consulta: { idPessoa: string } | { login: string }): Promise<{ idPessoa: string; nome: string } | null> {
@@ -279,7 +327,7 @@ async function gravar(col: string, registro: any, por: string, quem?: Quem | nul
   const atualizar = ["sc", "oc", "cot"].includes(col) ? atualizarNegocio : atualizarRegistro;
   const salvo = await atualizar(col, id, async (antigo, contexto: any[] = []) => {
     const lerRelacionado = async (c: string, chave: string) => contexto.find(r => r._col === c && r.id === chave) || null;
-    let entrada = original;
+    let entrada = { ...original };
     if (col === "oc" && operacao === "recebimento") {
       if (!antigo || ["rascunho", "cancelada"].includes(antigo.situacao)) throw new ErroRede("A ordem precisa estar emitida para registrar recebimentos.");
       entrada = { id };
@@ -289,7 +337,23 @@ async function gravar(col: string, registro: any, por: string, quem?: Quem | nul
       if ("referenciasErp" in antigo) entrada.referenciasErp = antigo.referenciasErp;
       for (const k of ["recebimentos", "historico", "nf", "recebidoEm"]) if (k in original) entrada[k] = original[k];
     }
-    if (!antigo || col === "sc" || col === "oc") { entrada = { ...entrada }; delete entrada.criadoEm; delete entrada.criadoPor; }
+    if (!antigo || col === "sc" || col === "oc") { delete entrada.criadoEm; delete entrada.criadoPor; }
+    if (["sc", "oc", "cot"].includes(col)) {
+      const vinculo = antigo?.vinculoOSAcompanhamento;
+      if (vinculo) {
+        if (entrada.vinculoOSAcompanhamento?.em === vinculo.em && Object.hasOwn(entrada, "os") &&
+            String(entrada.os?.numero ?? "") !== String(antigo.os?.numero ?? "")) {
+          throw new ErroRede("Use Vincular O.S. para trocar a ordem de serviço já conferida.");
+        }
+        delete entrada.os;
+        delete entrada.osNumero;
+      }
+      delete entrada.vinculoOSAcompanhamento;
+      if (Array.isArray(entrada.historico)) {
+        const protegidos = new Set((antigo?.historico || []).filter((e: any) => e.evento === "vinculoOSAcompanhamento").map((e: any) => e.id));
+        entrada.historico = entrada.historico.filter((e: any) => e && e.evento !== "vinculoOSAcompanhamento" && !protegidos.has(e.id));
+      }
+    }
     if (col === "sc") {
       if (antigo?.origem === "planilha de compras" || entrada.origem === "planilha de compras") {
         throw new ErroRede("Use o Acompanhamento para conferir um pedido histórico da planilha.");
@@ -511,7 +575,7 @@ Deno.serve(async (req) => {
   const cfg = await lerCfg();
 
   // Identidade: o crachá da Central de Acessos no header Authorization.
-  const ESCRITAS = ["arquivarAcompanhamento", "restaurarAcompanhamento", "alterarStatusAcompanhamento", "salvarLote", "apagar", "esvaziarLixeira", "reiniciarNumeracao", "restaurarItem", "salvarCfg", "restaurar"];
+  const ESCRITAS = ["arquivarAcompanhamento", "restaurarAcompanhamento", "alterarStatusAcompanhamento", "vincularOSAcompanhamento", "salvarLote", "apagar", "esvaziarLixeira", "reiniciarNumeracao", "restaurarItem", "salvarCfg", "restaurar"];
   const quem: Quem | null = await identificarPorCracha(req, ESCRITAS.includes(action));
   const autenticado = !!quem;
   // Nome que vai para o histórico: se o acesso é próprio, o nome do cadastro
@@ -738,12 +802,6 @@ Deno.serve(async (req) => {
         return json({ ok: true, pessoa });
       }
 
-      // ── Vínculo com a O.S. do Mubisys ──────────────────────────────────────
-      // O PCP importa as O.S. do ERP de hora em hora para o MESMO banco
-      // (pcp_registros). Ler dali é mais rápido e mais confiável do que chamar
-      // o Mubisys de novo (25-40s por requisição, e engasga com 4+ paralelas).
-      // Devolve só o que o pedido precisa: cliente, contato e itens — sem
-      // valores de venda (o preço da O.S. não é assunto do Compras).
       case "arquivarAcompanhamento": {
         const mes = body.mes;
         if (typeof mes !== "string" || !/^\d{4}-(0[1-9]|1[0-2])$/.test(mes)) throw new ErroRede("Escolha o mês dos pedidos.");
@@ -803,7 +861,7 @@ Deno.serve(async (req) => {
           const anterior = vigente ? sc.conferenciaAcompanhamento.status : null;
           const limparExpirada = !vigente && sc.conferenciaAcompanhamento && body.status === null;
           if (anterior === body.status && !limparExpirada) return null;
-          if (anterior !== body.statusAnterior) throw new ErroRede("O status mudou em outro aparelho. Atualize para conferir.");
+          if (anterior !== body.statusAnterior) throw new ErroConferencia("O status mudou em outro aparelho. Atualize para conferir.", 409);
           if (body.status !== null) {
             const motivo = impedimentoStatusSC(sc, body.status, ordens, cotacoes);
             if (motivo) throw new ErroRede(motivo);
@@ -820,35 +878,39 @@ Deno.serve(async (req) => {
         return json({ ok:true, id:body.id });
       }
 
+      // O PCP já importa as O.S. do Mubisys. Tanto a busca quanto a confirmação
+      // usam essa base e devolvem apenas os dados necessários ao Compras.
       case "buscarOS": {
         const numero = String(body.numero ?? "").replace(/\D/g, "");
         if (!numero) return json({ error: "Informe o número da O.S." }, 400);
-        const { data, error } = await db.from("pcp_registros").select("registro, atualizado_em")
-          .eq("colecao", "os").eq("apagado", false)
-          .eq("registro->>numero", numero).limit(1).maybeSingle();
-        if (error) return json({ error: "Não foi possível consultar a base do PCP." }, 503);
-        if (!data) return json({ ok: true, os: null });
-        const r: any = data.registro || {};
-        return json({
-          ok: true,
-          os: {
-            numero: String(r.numero ?? numero),
-            origemConsulta: "PCP · referência do Mubisys",
-            atualizadoPCPEm: data.atualizado_em || null,
-            cliente: String(r.cliente ?? ""),
-            contato: String(r.contato ?? ""),
-            whatsapp: String(r.whatsapp ?? ""),
-            endereco: String(r.endereco ?? ""),
-            servico: String(r.servico ?? ""),
-            vendedor: String(r.vendedor ?? ""),
-            previsaoEntrega: String(r.previsaoEntrega ?? ""),
-            itens: Array.isArray(r.itens) ? r.itens.map((i: any) => ({
-              descricao: String(i?.descricao ?? i?.item ?? ""),
-              qtde: Number(i?.qtde ?? 0) || 0,
-              medidas: String(i?.medidas ?? ""),
-            })) : [],
-          },
+        return json({ ok: true, os: await consultarOSPCP(numero) });
+      }
+      case "vincularOSAcompanhamento": {
+        const { tipo, id, numero, numeroAnterior } = body;
+        if (!["sc", "cot", "oc"].includes(tipo) || !idValidoAcompanhamento(id)) throw new ErroRede("Escolha o pedido, a cotação ou a ordem de compra.");
+        if (typeof numero !== "string" || !/^\d+$/.test(numero)) throw new ErroRede("Informe um único número de O.S.");
+        if (numeroAnterior !== null && typeof numeroAnterior !== "string") throw new ErroRede("Informe o vínculo anterior para confirmar a alteração.");
+        const os = await consultarOSPCP(numero);
+        if (!os) throw new ErroConferencia("O.S. não encontrada no PCP. Confira o número.", 404);
+        const salvo = await atualizarNegocio(tipo, id, (atual, contexto) => {
+          if (!atual || atual.apagadoEm) throw new ErroConferencia("Registro indisponível.", 404);
+          if (temSolicitacaoOrigemOS(tipo, atual, contexto)) {
+            throw new ErroConferencia("Este documento tem solicitação de origem. Escolha a solicitação para vincular sua O.S.", 409);
+          }
+          const anterior = String(atual.os?.numero ?? "").trim() || null;
+          if (anterior === numero && atual.vinculoOSAcompanhamento?.numero === numero) return null;
+          if (anterior !== numeroAnterior) throw new ErroConferencia("O vínculo de O.S. mudou em outro aparelho. Atualize antes de confirmar.", 409);
+          const em = agora();
+          const vinculoOSAcompanhamento = { numero, em, por, porId: quem!.id };
+          const evento = { id: idNovo(), em, por, porId: quem!.id, evento: "vinculoOSAcompanhamento", de: anterior, para: numero,
+            o_que: anterior && anterior !== numero ? "O.S. alterada de " + anterior + " para " + numero : "O.S. " + numero + " conferida no PCP e vinculada" };
+          const novo = { ...atual, os, vinculoOSAcompanhamento, historico: unirPorId(atual.historico, [evento]), atualizadoEm: em, atualizadoPor: por };
+          if (Object.hasOwn(atual, "osNumero")) novo.osNumero = numero;
+          if (tipo === "oc") novo.versao = (atual.versao || 0) + 1;
+          return novo;
         });
+        await marcarMudanca(tipo);
+        return json({ ok: true, tipo, id, os: salvo.os, vinculoOSAcompanhamento: salvo.vinculoOSAcompanhamento });
       }
 
       case "cfgPublico":
@@ -1214,6 +1276,6 @@ Deno.serve(async (req) => {
     }
   } catch (e) {
     console.error("[nucleo] erro:", e);
-    return json({ error: (e as Error)?.message || String(e) }, e instanceof ErroRede ? 400 : 500);
+    return json({ error: (e as Error)?.message || String(e) }, e instanceof ErroConferencia ? e.status : e instanceof ErroRede ? 400 : 500);
   }
 });

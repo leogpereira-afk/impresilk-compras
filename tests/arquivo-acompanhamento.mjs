@@ -25,7 +25,7 @@ const ler = h=>h.records.get('sc/p');
   assert.equal(ler(h).situacao,'cancelada');assert.equal(ler(h).planilhaCompras.status,'CANCELADO');
   assert.equal(ler(h).conferenciaAcompanhamento.status,'ORÇANDO');
   assert.equal((await fechar(h)).arquivados.length,0);
-  assert.equal((await conferir(h,'COMPRADO',null)).status,400);
+  assert.equal((await conferir(h,'COMPRADO',null)).status,409);
   assert.equal((await conferir(h,'RECEBIDO','ORÇANDO')).status,200);
   assert.equal((await conferir(h,'RECEBIDO','ORÇANDO')).status,200);assert.equal(ler(h).historico.length,4);
   assert.deepEqual((await fechar(h)).arquivados,['p']);

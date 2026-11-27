@@ -80,7 +80,8 @@ function linhasAcompanhamento() {
   return lista('sc').map(sc => {
     const fonte = sc.planilhaCompras;
     const materiais = fonte ? [String(fonte.materialTexto ?? '')] : (sc.itens || []).map(descritivoAcompanhamento);
-    const numero = String(fonte?.osTexto ?? sc.os?.numero ?? '');
+    const numeroVinculado = String(sc.os?.numero ?? '').trim();
+    const numero = numeroVinculado || String(fonte?.osTexto ?? '');
     const pessoa = fonte?.solicitanteTexto ?? (typeof sc.solicitante === 'string' ? sc.solicitante : sc.solicitante?.nome || '');
     const contexto = contextoPedidoAcompanhamento(sc,movimentos);
     const atual = situacaoAcompanhamento(sc, contexto);
@@ -89,13 +90,13 @@ function linhasAcompanhamento() {
     const conferencia = sc.conferenciaAcompanhamento;
     const status = conferencia?.status ?? automatico;
     return {
-      sc, automatico, movimentada:contexto.movimentada, data: fonte?.carimboTexto ?? dataAcompanhamento(sc.criadoEm), numero, pessoa, materiais,
+      sc, automatico, movimentada:contexto.movimentada, data: fonte?.carimboTexto ?? dataAcompanhamento(sc.criadoEm), numero, numeroVinculado, pessoa, materiais,
       mes: dataEntregaLocal(sc.criadoEm).slice(0,7), arquivada: !!sc.arquivadoAcompanhamento,
       setor: fonte?.setorTexto ?? sc.setor ?? '', status, aviso: usarFonte ? '' : atual.aviso,
       finalizada: ['RECEBIDO','CANCELADO'].includes(status) && (
         (!contexto.movimentada && sc.situacao !== 'recusada') || ['RECEBIDO','CANCELADO'].includes(automatico)
       ),
-      busca: chaveNome([sc.codigo, numero, pessoa, sc.solicitante?.idPessoa, ...materiais].filter(Boolean).join(' '))
+      busca: chaveNome([sc.codigo, numero, fonte?.osTexto, sc.os?.cliente, pessoa, sc.solicitante?.idPessoa, ...materiais].filter(Boolean).join(' '))
     };
   });
 }
@@ -113,8 +114,7 @@ function seloStatusAcompanhamento(linha, editavel) {
   const texto = linha.status || 'Sem status';
   const classe = 'acomp-status acomp-status-' + (coresStatusAcompanhamento.get(linha.status) || 'vazio');
   if (!editavel) return '<span class="'+classe+'">'+esc(texto)+'</span>';
-  return '<button type="button" class="'+classe+' acomp-editar-status" aria-label="Alterar status, '+esc(texto)+
-    '" title="Alterar status">'+esc(texto)+' <span aria-hidden="true">⌄</span></button>';
+  return '<button type="button" class="acomp-editar-status" aria-label="Alterar status, '+esc(texto)+'"><span class="'+classe+'">'+esc(texto)+'</span><span class="acomp-acao-texto">Alterar status</span></button>';
 }
 
 function opcoesStatusDoPedido(linha) {
@@ -133,11 +133,14 @@ function editarStatusAcompanhamento(linha) {
   const conferencia = sc.conferenciaAcompanhamento;
   const opcoes = opcoesStatusDoPedido(linha).map(nome => [nome,nome || 'Sem status']);
   let salvando = false;
+  let conflito = false;
   async function salvarStatus(fundo, novo) {
-    if (salvando) return;
+    if (salvando || conflito) return;
     const erro = fundo.querySelector('[role=alert]');
     erro.hidden = true;
     salvando = true;
+    const gravacoes = [...fundo.querySelectorAll('footer button')].slice(1);
+    for (const b of gravacoes) b.disabled = true;
     try {
       if (novo !== null && ['RECEBIDO','CANCELADO'].includes(novo)) {
         const pergunta = novo === 'RECEBIDO' ? 'Você conferiu o recebimento de todos os materiais deste pedido?' : 'Você conferiu o cancelamento deste pedido?';
@@ -146,26 +149,44 @@ function editarStatusAcompanhamento(linha) {
       if (!fundo.isConnected) return;
       const r = await api('alterarStatusAcompanhamento',{id:sc.id,status:novo,statusAnterior:conferencia?.status ?? null});
       if (!r?.ok) throw new Error('O servidor não confirmou a alteração.');
-      fecharEste(fundo);
       await puxar();
+      if (fundo.isConnected) fecharEste(fundo);
       if (typeof rotaAtual !== 'function' || rotaAtual().tela === 'acompanhamento') render();
       toast(novo === null ? 'Status automático restaurado.' : 'Status salvo.','bom');
     } catch (e) {
+      if (!fundo.isConnected) return;
+      conflito = e.status === 409;
       erro.hidden = false; erro.textContent = e.message || 'Falha ao atualizar o status do pedido.';
-      await puxar();
-    } finally { salvando = false; }
+      if (conflito) fundo.querySelector('[data-rever-status]').hidden = false;
+    } finally {
+      salvando = false;
+      for (const b of gravacoes) b.disabled = conflito;
+    }
   }
   const acoes = [{texto:'Voltar',aoClicar:fecharEste}];
   if (conferencia) acoes.push({texto:linha.movimentada || !fonte ? 'Voltar ao automático' : 'Voltar ao original',aoClicar:f => salvarStatus(f,null)});
   if (opcoes.length) acoes.push({texto:'Salvar status',classe:'primario',aoClicar:f => salvarStatus(f,f.querySelector('select').value)});
-  abrirModal({titulo:'Alterar status do pedido',corpo:
+  const fundo = abrirModal({titulo:'Alterar status do pedido',corpo:
     '<p>'+esc(sc.codigo || linha.data)+(linha.numero ? ' · O.S. '+esc(linha.numero) : '')+'</p>'+
     (opcoes.length ? '<label class="acomp-selecao-status">Status no acompanhamento<select>'+opcoesFiltroAcompanhamento(opcoes,linha.status)+'</select></label>' : '<p>Solicitação recusada.</p>')+
     (fonte ? '<p>Status original da planilha · '+esc(fonte.status || 'Sem status')+'</p>' : '')+
     (linha.movimentada || !fonte ? '<p>Status pelo fluxo de compras · '+esc(linha.automatico || 'Sem status')+'</p>' : '')+
     (conferencia ? '<p>Última alteração · '+esc(dataAcompanhamento(conferencia.em))+' · '+esc(conferencia.por || '')+'</p>' : '')+
     '<p class="legenda">Quantidades e saldos vêm das ordens e dos recebimentos registrados.</p>'+
-    '<p class="aviso ruim" role="alert" hidden></p>',acoes});
+    '<p class="aviso ruim" role="alert" hidden></p><button type="button" class="btn" data-rever-status hidden>Rever status atual</button>',acoes});
+  const rever = fundo.querySelector('[data-rever-status]');
+  rever.onclick = async () => {
+    rever.disabled = true;
+    try {
+      await puxar();
+      if (!fundo.isConnected) return;
+      fecharEste(fundo);
+      if (typeof rotaAtual === 'function' && rotaAtual().tela !== 'acompanhamento') return;
+      render();
+      const atual = linhasAcompanhamento().find(linha => linha.sc.id === sc.id);
+      if (atual) editarStatusAcompanhamento(atual);
+    } finally { rever.disabled = false; }
+  };
 }
 
 function registroAcompanhamento(linha, indice, abertas, podeArquivar) {
@@ -177,8 +198,10 @@ function registroAcompanhamento(linha, indice, abertas, podeArquivar) {
     '<td><div class="acomp-data"><button type="button" class="acomp-expandir" aria-controls="' + idDetalhes + '" aria-expanded="' + aberto + '" aria-label="Itens de ' + esc(descricao) + '" title="Ver itens da solicitação"><span aria-hidden="true">›</span></button>' +
     (sc.origem === 'planilha de compras' ? '<span>'+esc(data)+'</span>' :
       '<a href="' + esc(detalhe) + '" aria-label="Abrir solicitação ' + esc(descricao) + '">' + esc(data || sc.codigo || 'Abrir solicitação') + '</a>') + '</div></td>' +
-    '<td>' + esc(numero) + '</td><td>' + esc(pessoa) + '</td><td class="acomp-materiais">' + materiais.map(esc).join('\n') + '</td>' +
-    '<td>' + esc(setor) + '</td><td>' + seloStatusAcompanhamento(linha, podeArquivar && !linha.arquivada && !sc._pendente) + (linha.aviso ? '<small class="acomp-aviso">' + esc(linha.aviso) + '</small>' : '') +
+    '<td data-rotulo="O.S."><span class="acomp-numero-os">'+esc(numero)+'</span>' +
+    (podeVincularOS('sc',sc) ? '<button type="button" class="acomp-vincular-os acomp-acao-texto">'+(linha.numeroVinculado ? 'Alterar O.S.' : 'Vincular O.S.')+'</button>' : '') +
+    '</td><td data-rotulo="Solicitante">' + esc(pessoa) + '</td><td class="acomp-materiais" data-rotulo="Material e quantidade">' + materiais.map(esc).join('\n') + '</td>' +
+    '<td data-rotulo="Setor">' + esc(setor) + '</td><td data-rotulo="Status">' + seloStatusAcompanhamento(linha, podeArquivar && !linha.arquivada && !sc._pendente) + (linha.aviso ? '<small class="acomp-aviso">' + esc(linha.aviso) + '</small>' : '') +
     (sc.planilhaCompras && String(sc.planilhaCompras.status || '') !== status ? '<small class="acomp-aviso">Na planilha · '+esc(sc.planilhaCompras.status || 'Em branco')+'</small>' : '') +
     (linha.arquivada && podeArquivar ? '<button type="button" class="btn pequeno acomp-restaurar">Restaurar</button>' : '') + '</td></tr>' +
     '<tr class="acomp-detalhes"' + (aberto ? '' : ' hidden') + '><td colspan="6"><div id="' + idDetalhes + '"></div></td></tr></tbody>';
@@ -188,7 +211,7 @@ TELAS.acompanhamento = function (el) {
   const linhas = linhasAcompanhamento();
   const filtro = S.filtroAcompanhamento ||= { busca: '', setor: '', status: '', recentes: false };
   const abertas = S.acompanhamentoAberto ||= new Set();
-  const podeArquivar = ['direcao','escritorio'].includes(S.perfil);
+  const podeArquivar = ['direcao','escritorio'].includes(S.perfil) && (typeof abaPodeEscrever !== 'function' || abaPodeEscrever());
   const meses = [...new Set(linhas.map(l => l.mes).filter(Boolean))].sort().reverse();
   if (!meses.includes(filtro.mes)) filtro.mes = '';
   const formatoMes = new Intl.DateTimeFormat('pt-BR',{month:'long',year:'numeric',timeZone:'UTC'});
@@ -205,7 +228,8 @@ TELAS.acompanhamento = function (el) {
     '<button type="button" class="cot-chip" data-arquivo="ativos">Ativos <b>'+(linhas.length-historicos)+'</b></button>'+
     '<button type="button" class="cot-chip" data-arquivo="arquivados">Arquivados <b>'+historicos+'</b></button></nav><div class="acomp-filtros">' +
     '<label>Mês do pedido<select id="acomp-mes">' + opcoesFiltroAcompanhamento(opcoesMes,filtro.mes) + '</select></label>' +
-    '<label>Buscar O.S., solicitante ou material<input type="search" id="acomp-busca" value="' + esc(filtro.busca) + '"></label>' +
+    '<label>O.S., cliente, solicitante ou material<input type="search" id="acomp-busca" value="' + esc(filtro.busca) + '"></label>' +
+    '<label>Vínculo de O.S.<select id="acomp-vinculo">'+opcoesFiltroAcompanhamento([['','Todos'],['com','Com O.S. vinculada'],['sem','Sem O.S. vinculada']],filtro.vinculo)+'</select></label>' +
     '<label>Setor<select id="acomp-setor">' + opcoesFiltroAcompanhamento(opcoesSetor,filtro.setor) + '</select></label>' +
     '<label>Status<select id="acomp-status">' + opcoesFiltroAcompanhamento(opcoesStatus,filtro.status) + '</select></label>' +
     '<button type="button" class="btn" id="acomp-limpar">Limpar filtros</button></div>' +
@@ -216,7 +240,7 @@ TELAS.acompanhamento = function (el) {
     colunasAcompanhamento.slice(1).map(coluna => '<th scope="col">' + coluna + '</th>').join('') + '</tr></thead></table></div></div>';
   const tabela = el.querySelector('.acomp-tabela');
   const busca = el.querySelector('#acomp-busca'), setor = el.querySelector('#acomp-setor'), status = el.querySelector('#acomp-status');
-  const mes = el.querySelector('#acomp-mes');
+  const mes = el.querySelector('#acomp-mes'), vinculo = el.querySelector('#acomp-vinculo');
   const abas = [...el.querySelectorAll('[data-arquivo]')];
   const arquivar = el.querySelector('#acomp-arquivar');
   const ordenar = tabela.querySelector('.acomp-ordenar');
@@ -232,6 +256,7 @@ TELAS.acompanhamento = function (el) {
       arquivar.disabled = operando || !secao.some(l => l.mes === filtro.mes && l.finalizada && !l.sc._pendente);
     }
     exibidas = secao.filter(linha => (!filtro.mes || linha.mes === filtro.mes) && linha.busca.includes(termo) && (!filtro.setor || linha.setor === filtro.setor) &&
+      (!filtro.vinculo || (filtro.vinculo === 'com' ? !!linha.numeroVinculado : !linha.numeroVinculado)) &&
       (!filtro.status || (filtro.status === '__vazio' ? !linha.status : linha.status === filtro.status)));
     if (!filtro.recentes) exibidas.reverse(); // lista() já entrega a mais recente primeiro.
     ordenar.parentElement.setAttribute('aria-sort', filtro.recentes ? 'descending' : 'ascending');
@@ -299,6 +324,12 @@ TELAS.acompanhamento = function (el) {
     return gravarArquivo(ids,false,mesEscolhido);
   };
   tabela.addEventListener('click', evento => {
+    const os = evento.target.closest('.acomp-vincular-os');
+    if (os) {
+      const linha = exibidas[Number(os.closest('tbody').dataset.indice)];
+      abrirVinculoOS('sc',linha.sc);
+      return;
+    }
     const editar = evento.target.closest('.acomp-editar-status');
     if (editar) {
       editarStatusAcompanhamento(exibidas[Number(editar.closest('tbody').dataset.indice)]);
@@ -323,10 +354,11 @@ TELAS.acompanhamento = function (el) {
   });
   busca.oninput = () => { filtro.busca = busca.value; desenhar(); };
   setor.onchange = () => { filtro.setor = setor.value; desenhar(); };
+  vinculo.onchange = () => { filtro.vinculo = vinculo.value; desenhar(); };
   status.onchange = () => { filtro.status = status.value; desenhar(); };
   ordenar.onclick = () => { filtro.recentes = !filtro.recentes; desenhar(); };
   el.querySelector('#acomp-limpar').onclick = () => {
-    filtro.mes = mes.value = filtro.busca = filtro.setor = filtro.status = busca.value = setor.value = status.value = '';
+    filtro.vinculo = vinculo.value = filtro.mes = mes.value = filtro.busca = filtro.setor = filtro.status = busca.value = setor.value = status.value = '';
     desenhar();
   };
   document.getElementById('acomp-nova').onclick = novaSolicitacaoInterna;

@@ -58,11 +58,11 @@ TELAS.cotacoes = function (el, args) {
   if (args[0]) return telaCotacao(el, args[0]);
   const todas=cotacoes();
   cabecalho('Cotações',todas.filter(c=>cotacaoNaEtapa(c,'andamento')).length+' em andamento · acompanhe por etapa','<button class="btn primario" id="novaCot">+ Nova cotação</button>');
-  el.innerHTML='<nav class="cot-etapas" aria-label="Etapas das cotações">'+ETAPAS_COTACAO.map(([v,t])=>'<button class="cot-chip" data-etapa-cot="'+v+'" aria-pressed="'+(filtroEtapaCotacao===v)+'"><span>'+t+'</span><b>'+todas.filter(c=>cotacaoNaEtapa(c,v)).length+'</b></button>').join('')+'</nav><div class="cot-busca">'+campo('Buscar nesta etapa','<input id="buscaCotacao" type="search" placeholder="Número, material, destino ou fornecedor…">')+'<p id="cotContagem" class="legenda" role="status" aria-live="polite"></p></div><div class="cartao" id="cotLista"></div>';
+  el.innerHTML='<nav class="cot-etapas" aria-label="Etapas das cotações">'+ETAPAS_COTACAO.map(([v,t])=>'<button class="cot-chip" data-etapa-cot="'+v+'" aria-pressed="'+(filtroEtapaCotacao===v)+'"><span>'+t+'</span><b>'+todas.filter(c=>cotacaoNaEtapa(c,v)).length+'</b></button>').join('')+'</nav><div class="cot-busca">'+campo('Buscar nesta etapa','<input id="buscaCotacao" type="search" placeholder="Número, O.S., material, destino ou fornecedor…">')+'<p id="cotContagem" class="legenda" role="status" aria-live="polite"></p></div><div class="cartao" id="cotLista"></div>';
   ligarRotulosRede(el);
   const busca=el.querySelector('#buscaCotacao');
   function desenhar(){
-    const q=chaveNome(busca.value),filtradas=todas.filter(c=>cotacaoNaEtapa(c,filtroEtapaCotacao)&&chaveNome([c.codigo,c.obra,...(c.itens||[]).map(i=>i.descricao),...(c.fornecedores||[]).map(f=>f.nome)].join(' ')).includes(q));
+    const q=chaveNome(busca.value),filtradas=todas.filter(c=>cotacaoNaEtapa(c,filtroEtapaCotacao)&&chaveNome([c.codigo,c.obra,c.os?.numero,c.os?.cliente,...termosOSDasSolicitacoes('cot',c),...(c.itens||[]).map(i=>i.descricao),...(c.fornecedores||[]).map(f=>f.nome)].join(' ')).includes(q));
     el.querySelectorAll('[data-etapa-cot]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.etapaCot===filtroEtapaCotacao)));
     el.querySelector('#cotContagem').textContent=filtradas.length+' cotação(ões) · '+ETAPAS_COTACAO.find(e=>e[0]===filtroEtapaCotacao)[1];
     el.querySelector('#cotLista').innerHTML=filtradas.length?'<div class="cot-linhas">'+filtradas.map(c=>{const resp=(c.fornecedores||[]).filter(respondeu),r=valorResumoCotacao(c);return '<article class="cot-linha"><div><a class="cot-codigo" href="#/cotacoes/'+esc(c.id)+'">'+esc(c.codigo||'Cotação sem número')+' →</a><div>'+etiquetaEtapaCotacao(c)+'</div>'+(c._pendente?'<small>Enviando…</small>':'')+'</div><div class="cot-descricao"><b>'+esc((c.itens||[]).map(i=>i.descricao).join('; '))+'</b><small>'+esc(c.obra||nomeObra(c.obraId)||'Destino não informado')+' · '+(c.itens||[]).length+' item(ns)</small></div><div class="cot-respostas"><b>'+resp.length+' de '+(c.fornecedores||[]).length+' responderam</b><small>'+(c.situacao==='aprovada'&&c.ocId?'<a href="#/compras/'+esc(c.ocId)+'">Abrir ordem de compra →</a>':c.situacao==='aberta'&&c.prazoResposta?'Resposta até '+fmt.data(c.prazoResposta):'')+'</small></div><div class="cot-preco"><strong>'+(r.valor==null?'—':fmt.brl(r.valor))+'</strong><small>'+esc(r.legenda)+'</small><a href="#/cotacoes/'+esc(c.id)+'" class="btn pequeno">Abrir cotação</a></div></article>';}).join('')+'</div>':vazio('💵',q?'Nenhuma cotação nessa busca':filtroEtapaCotacao==='andamento'?'Nenhuma cotação em andamento':'Nenhuma cotação nesta etapa',filtroEtapaCotacao==='andamento'?'As finalizadas ficam em Aprovadas ou Canceladas.':'Escolha outra etapa ou ajuste a busca.');
@@ -168,7 +168,7 @@ function abrirNovaCotacao(sc, convidados, opcoes = {}) {
         const d = lerCampos(fundo.querySelector('#fCot'));
         const reg = {
           id: fundo.dataset.cotacaoId || undefined, cotacaoOrigemId: origem?.id || '',
-          obraId: d.obraId, obra: nomeObra(d.obraId), itens, os:sc?.os||origem?.os||null,
+          obraId: d.obraId, obra: nomeObra(d.obraId), itens, os:sc?.os||osParaDocumentoDerivado(origem),
           prazoResposta: d.prazoResposta, observacoes: d.observacoes,
           // O token de cada convite é gerado no servidor ao salvar — um por
           // fornecedor, para nenhum deles ver o preço do outro.
@@ -334,10 +334,12 @@ function telaCotacao(el, id) {
       (c.observacoes ? '<p class="legenda">' + esc(c.observacoes) + '</p>' : '') +
       (c.ocId ? '<button class="btn" data-veroc="' + esc(c.ocId) + '" style="width:100%">Abrir ordem de compra</button>' : '') +
       '</div>' +
+      '<section class="cartao"><h3>Ordem de serviço</h3><div data-vinculo-os></div></section>' +
       '<div class="cartao"><h3>Histórico</h3>' + linhaTempo(c.historico) + '</div>' +
       (aberta ? '<div class="cartao"><button class="btn perigo" id="cancelarCot" style="width:100%">Cancelar cotação</button></div>' : '') +
     '</div></div>';
 
+  montarVinculosDocumentoOS(el.querySelector('[data-vinculo-os]'), 'cot', c);
   const botaoSaldo = document.getElementById('cotarSaldo');
   if (botaoSaldo) botaoSaldo.onclick = () => abrirNovaCotacao(null, [], { cotacaoOrigem: c });
   const bc = document.getElementById('convidar');
@@ -549,7 +551,7 @@ async function escolherFornecedor(c, fid) {
   const cadastro = achar('forn', f.fornecedorId) || {};
   const oc = salvar('oc', {
     id:'cot-' + atual.id,
-    obraId: atual.obraId, obra: atual.obra, os:atual.os||null,
+    obraId: atual.obraId, obra: atual.obra, os:osParaDocumentoDerivado(atual),
     fornecedorId: f.fornecedorId || '',
     fornecedor: {nome:cadastro.nome||f.nome, telefone:f.telefone||cadastro.telefone||'', contato:f.contato||cadastro.contato||'', email:f.email||cadastro.email||'', cnpj:cadastro.cnpj||f.cnpj||'', ie:cadastro.ie||'', endereco:cadastro.endereco||'', origemMubi:cadastro.origemMubi||''},
     dadosBancarios:cadastro.banco||'',

@@ -5,7 +5,7 @@ const { JSDOM } = createRequire(import.meta.url)('jsdom');
 const dom = new JSDOM('<body><main></main></body>',{runScripts:'outside-only',url:'https://test.invalid/'});
 const w=dom.window;
 w.S={cfg:{obras:[],unidades:['un']},reg:{},quem:'Teste',_catalogo:{produtos:[]}};
-w.eval(['ui.js','qualificacao.js','compras.js','rede.js','cotacao.js'].map(f=>readFileSync(f,'utf8')).join('\n'));
+w.eval(['ui.js','qualificacao.js','compras.js','vinculo-os.js','rede.js','cotacao.js'].map(f=>readFileSync(f,'utf8')).join('\n'));
 w.lista=c=>w.S.reg[c]||[];w.achar=(c,id)=>w.lista(c).find(x=>x.id===id);w.podeVer=()=>false;
 w.hojeISO=()=> '2026-10-05';w.toast=()=>{};w.irPara=r=>{w.destino=r;};w.historiar=(r,t)=>[...(r.historico||[]),{o_que:t}];
 let modal,aberturas=0,gravacoes=0;

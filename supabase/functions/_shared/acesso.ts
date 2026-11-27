@@ -58,7 +58,7 @@ export const PERFIS: Record<string, {
 export const ACOES_DIRECAO = ["salvarCfg", "esvaziarLixeira", "reiniciarNumeracao",
   "restaurar", "restaurarItem", "log", "backup", "diagMubi", "fornecedoresMubi", "conferenciaMubi"];
 
-export const ACOES_NEGADAS_OBRA = ["apagar", "arquivarAcompanhamento", "restaurarAcompanhamento", "alterarStatusAcompanhamento"];
+export const ACOES_NEGADAS_OBRA = ["apagar", "arquivarAcompanhamento", "restaurarAcompanhamento", "alterarStatusAcompanhamento", "vincularOSAcompanhamento"];
 
 /* ── Crachá ─────────────────────────────────────────────────────────────────
    Payload: { sis, sub, nome, papel, iat, exp } assinado pela equipe-auth. */

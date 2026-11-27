@@ -315,9 +315,9 @@ TELAS.solicitacoes = function (el, args) {
   const todas=lista('sc').filter(solicitacaoOperacional),filtro=S.filtroSC||{situacao:'',obra:'',busca:'',recorte:'pendentes'};S.filtroSC=filtro;if(!filtro.recorte)filtro.recorte='pendentes';
   const periodo=todas.filter(s=>noPeriodo(s)),pendentes=todas.filter(solicitacaoPendente),base=filtro.recorte==='pendentes'?pendentes:filtro.recorte==='todas'?todas:periodo;
   cabecalho('Solicitações de compra',pendentes.length+' pendentes · '+periodo.length+' em '+rotuloPeriodo(),seletorPeriodo()+'<button class="btn" data-acao="linkObra">🔗 Link da empresa</button><button class="btn primario" id="scNova">+ Nova solicitação</button>');
-  el.innerHTML='<nav class="cot-etapas" aria-label="Período das solicitações">'+[['pendentes','Pendentes · todos os meses',pendentes.length],['periodo',rotuloPeriodo(),periodo.length],['todas','Histórico completo',todas.length]].map(([v,t,n])=>'<button class="cot-chip" data-recorte-sc="'+v+'" aria-pressed="'+(filtro.recorte===v)+'"><span>'+esc(t)+'</span><b>'+n+'</b></button>').join('')+'</nav><div class="filtros sc-filtros">'+campo('Material, pessoa ou número','<input type="search" id="fBusca" placeholder="Ex.: ACM, nome ou SC-0020" value="'+esc(filtro.busca)+'">')+campo('Situação','<select id="fSit"><option value="">Todas as situações</option>'+['nova','aprovada','em_cotacao','em_compra','atendida','recusada'].map(v=>'<option value="'+v+'"'+(filtro.situacao===v?' selected':'')+'>'+esc(SITUACOES[v].txt)+'</option>').join('')+'</select>')+campo('Destino','<select id="fObra"><option value="">Todos os destinos</option>'+obras().map(o=>'<option value="'+esc(o.id)+'"'+(filtro.obra===o.id?' selected':'')+'>'+esc(o.nome)+'</option>').join('')+'</select>')+'</div><p class="legenda" id="scConta" role="status"></p><section class="cartao" id="scLista"></section>';
+  el.innerHTML='<nav class="cot-etapas" aria-label="Período das solicitações">'+[['pendentes','Pendentes · todos os meses',pendentes.length],['periodo',rotuloPeriodo(),periodo.length],['todas','Histórico completo',todas.length]].map(([v,t,n])=>'<button class="cot-chip" data-recorte-sc="'+v+'" aria-pressed="'+(filtro.recorte===v)+'"><span>'+esc(t)+'</span><b>'+n+'</b></button>').join('')+'</nav><div class="filtros sc-filtros">'+campo('Material, pessoa, solicitação ou O.S.','<input type="search" id="fBusca" placeholder="Ex.: ACM, nome ou SC-0020" value="'+esc(filtro.busca)+'">')+campo('Situação','<select id="fSit"><option value="">Todas as situações</option>'+['nova','aprovada','em_cotacao','em_compra','atendida','recusada'].map(v=>'<option value="'+v+'"'+(filtro.situacao===v?' selected':'')+'>'+esc(SITUACOES[v].txt)+'</option>').join('')+'</select>')+campo('Destino','<select id="fObra"><option value="">Todos os destinos</option>'+obras().map(o=>'<option value="'+esc(o.id)+'"'+(filtro.obra===o.id?' selected':'')+'>'+esc(o.nome)+'</option>').join('')+'</select>')+'</div><p class="legenda" id="scConta" role="status"></p><section class="cartao" id="scLista"></section>';
   ligarRotulosRede(el);
-  function desenhar(){const filtradas=base.filter(s=>(!filtro.situacao||s.situacao===filtro.situacao)&&(!filtro.obra||s.obraId===filtro.obra)&&chaveNome([s.codigo,s.solicitante?.nome,s.setor,s.obra,...(s.itens||[]).map(i=>i.descricao)].join(' ')).includes(chaveNome(filtro.busca))).sort((a,b)=>prioridadeSolicitacao(a)-prioridadeSolicitacao(b)||String(a.necessidadeEm||'9999').localeCompare(String(b.necessidadeEm||'9999'))||String(a.codigo).localeCompare(String(b.codigo)));
+  function desenhar(){const filtradas=base.filter(s=>(!filtro.situacao||s.situacao===filtro.situacao)&&(!filtro.obra||s.obraId===filtro.obra)&&chaveNome([s.codigo,s.os?.numero,s.os?.cliente,s.solicitante?.nome,s.setor,s.obra,...(s.itens||[]).map(i=>i.descricao)].join(' ')).includes(chaveNome(filtro.busca))).sort((a,b)=>prioridadeSolicitacao(a)-prioridadeSolicitacao(b)||String(a.necessidadeEm||'9999').localeCompare(String(b.necessidadeEm||'9999'))||String(a.codigo).localeCompare(String(b.codigo)));
     el.querySelector('#scConta').textContent=filtradas.length+' solicitação(ões) · '+(filtro.recorte==='pendentes'?'ordenadas por prioridade, incluindo meses anteriores':filtro.recorte==='periodo'?rotuloPeriodo():'todos os períodos');
     el.querySelector('#scLista').innerHTML=filtradas.length?filtradas.map(s=>{const ativa=solicitacaoPendente(s),d=diasAte(s.necessidadeEm),atraso=ativa&&d!=null&&d<0;return '<article class="sc-linha"><div><a class="cot-codigo" href="#/solicitacoes/'+esc(s.id)+'">'+esc(s.codigo||'Aguardando número')+' →</a>'+etiqueta(s.situacao)+(ativa?etiquetaUrgencia(s.urgencia):'')+(s._pendente?'<small>Enviando…</small>':'')+'</div><div><b>'+esc((s.itens||[]).map(i=>fmt.numero(i.qtd)+' '+(i.unid||'')+' '+i.descricao).join('; '))+'</b><small>'+esc(s.solicitante?.nome||'Solicitante não informado')+' · '+esc(s.obra||nomeObra(s.obraId))+' · '+esc(s.setor||'')+'</small><small>Pedido em '+fmt.data(dataDoRegistro(s))+'</small></div><div><span class="'+(atraso?'transp-atraso':'legenda')+'">'+(ativa?(d==null?'Prazo não informado':atraso?(-d)+' dia(s) após o prazo':d===0?'Precisa hoje':'Precisa até '+fmt.data(s.necessidadeEm)):'Finalizada')+'</span><a class="btn pequeno" href="#/solicitacoes/'+esc(s.id)+'">'+acaoSolicitacao(s)+'</a></div></article>';}).join(''):vazio('📋','Nenhuma solicitação neste filtro',filtro.recorte==='pendentes'?'As atendidas ficam no mês correspondente ou no Histórico completo.':'Ajuste a busca, a situação ou o período.');}
   desenhar();el.querySelector('#fBusca').oninput=e=>{filtro.busca=e.target.value;desenhar();};el.querySelector('#fSit').onchange=e=>{filtro.situacao=e.target.value;desenhar();};el.querySelector('#fObra').onchange=e=>{filtro.obra=e.target.value;desenhar();};
@@ -452,9 +452,9 @@ function novaSolicitacaoInterna() {
 }
 
 function ligarBuscaOS(form, caixaItens, atualizarVinculo) {
-  const btn = form.querySelector('#scBuscarOS');
+  const btn = form.querySelector('[data-buscar-os], #scBuscarOS');
   const numeroInput = form.querySelector('[data-campo=osNumero]');
-  const info = form.querySelector('#scOsInfo');
+  const info = form.querySelector('[data-resultado-os], #scOsInfo');
   let revisao = 0;
   numeroInput.addEventListener('input', () => {
     revisao++; atualizarVinculo(null); info.replaceChildren(); btn.disabled = false;
@@ -475,7 +475,7 @@ function ligarBuscaOS(form, caixaItens, atualizarVinculo) {
       info.innerHTML = '<div class="aviso bom" style="text-align:left"><strong>O.S. ' + esc(r.os.numero) + ' — ' + esc(r.os.cliente || 'sem cliente') + '</strong><br>' +
         '<small>Fonte: PCP · ' + (r.os.atualizadoPCPEm ? 'registro atualizado em ' + esc(fmt.dataHora(r.os.atualizadoPCPEm)) : 'data de atualização não informada') + '. Horário da importação do ERP não informado.</small><br>' +
         (r.os.servico ? esc(r.os.servico) + '<br>' : '') + (r.os.endereco ? '<small>' + esc(r.os.endereco) + '</small><br>' : '') +
-        (itens.length ? '<small>' + itens.length + ' item(ns) na O.S.</small> <button class="btn pequeno" id="scUsarItens" type="button">Usar itens da O.S.</button>' : '') + '</div>';
+        (itens.length && caixaItens ? '<small>' + itens.length + ' item(ns) na O.S.</small> <button class="btn pequeno" id="scUsarItens" type="button">Usar itens da O.S.</button>' : '') + '</div>';
       const usar = info.querySelector('#scUsarItens');
       if (usar) usar.onclick = () => {
         const unica = caixaItens.children.length === 1 && caixaItens.firstElementChild;
@@ -669,9 +669,12 @@ function telaSolicitacao(el, id) {
             (s.necessidadeEm ? ' · precisa até ' + fmt.data(s.necessidadeEm) : '') +
             ' · ' + esc(s.origem || '') + '</p>' +
         '</div>' +
+        '<section class="cartao"><h3>Ordem de serviço</h3><div data-vinculo-os></div></section>' +
         '<div class="cartao"><h3>Andamento</h3>' + linhaTempo(s.historico) + '</div>' +
       '</div>' +
     '</div>';
+
+  montarVinculoOS(el.querySelector('[data-vinculo-os]'), 'sc', s);
 
   const marcar = (situacao, texto, extra = {}) => {
     const novo = Object.assign({}, s, extra, { situacao });
@@ -797,14 +800,83 @@ function linhaTempo(historico) {
 /* ══════════════════════════════════════════════════════════════════════════
    ORDENS DE COMPRA
    ══════════════════════════════════════════════════════════════════════════ */
+// Um pedido pode reunir várias solicitações. Só os IDs gravados no fluxo
+// ligam os documentos; o texto da planilha serve de referência para consulta.
+function idsSolicitacoesVinculoOS(tipo, registro) {
+  const ids = new Set();
+  const incluir = doc => {
+    for (const id of [...(doc.scIds || []), ...(doc.itens || []).map(i => i.origemScId)]) {
+      if (id) ids.add(String(id));
+    }
+  };
+  incluir(registro);
+  const cotIds = new Set();
+  const pendentes = tipo === 'cot' ? [registro.id] : [registro.cotacaoId];
+  if (tipo === 'oc' && registro.id) {
+    for (const c of lista('cot')) if (c.ocId === registro.id) pendentes.push(c.id);
+  }
+  while (pendentes.length) {
+    const id = pendentes.pop();
+    if (!id || cotIds.has(id)) continue;
+    cotIds.add(id);
+    const c = tipo === 'cot' && registro.id === id ? registro : achar('cot', id);
+    if (c && !c.apagadoEm) { incluir(c); pendentes.push(c.cotacaoOrigemId); }
+  }
+  for (const sc of lista('sc')) {
+    if ((tipo === 'oc' && registro.id && sc.ocIds?.includes(registro.id)) ||
+        sc.cotIds?.some(id => cotIds.has(id))) ids.add(String(sc.id));
+  }
+  return [...ids];
+}
+
+function osParaDocumentoDerivado(cot) {
+  if (!cot) return null;
+  const ids = idsSolicitacoesVinculoOS('cot', cot);
+  if (!ids.length) return cot.os || null;
+  const origens = ids.map(id => achar('sc', id));
+  if (!origens.some(sc => sc?.vinculoOSAcompanhamento)) return cot.os || null;
+  const primeira = origens[0]?.os;
+  return primeira?.numero && origens.every(sc => sc && !sc.apagadoEm && String(sc.os?.numero) === String(primeira.numero)) ? primeira : null;
+}
+
+function termosOSDasSolicitacoes(tipo, registro) {
+  return idsSolicitacoesVinculoOS(tipo, registro).flatMap(id => {
+    const sc = achar('sc', id);
+    return sc && !sc.apagadoEm ? [sc.os?.numero, sc.os?.cliente, sc.planilhaCompras?.osTexto] : [];
+  });
+}
+
+function montarVinculosDocumentoOS(caixa, tipo, registro) {
+  const origens = idsSolicitacoesVinculoOS(tipo, registro);
+  if (!origens.length) {
+    montarVinculoOS(caixa, tipo, registro);
+    return;
+  }
+  if (registro.os?.numero) {
+    const anterior = document.createElement('p');
+    anterior.className = 'legenda';
+    anterior.textContent = (tipo === 'cot' ? 'O.S. registrada na cotação · ' : 'O.S. registrada na ordem · ') + registro.os.numero;
+    caixa.append(anterior);
+  }
+  for (const id of origens) {
+    const sc = achar('sc', id);
+    const rotulo = document.createElement('p');
+    if (!sc || sc.apagadoEm) {
+      rotulo.textContent = 'Solicitação de origem indisponível.';
+      caixa.append(rotulo);
+      continue;
+    }
+    rotulo.textContent = 'Solicitação de origem · ' + (sc.codigo || 'Aguardando número');
+    const campo = document.createElement('div');
+    caixa.append(rotulo, campo);
+    montarVinculoOS(campo, 'sc', sc);
+  }
+}
+
 function correspondeBuscaOC(o, busca) {
   const termo = chaveNome(busca);
   if (!termo) return true;
-  const origens = new Set([...(o.scIds || []), ...(o.itens || []).map(i => i.origemScId).filter(Boolean)]);
-  const osSolicitacoes = [...origens].flatMap(id => {
-    const sc = achar('sc', id);
-    return sc && !sc.apagadoEm ? [sc.os?.numero, sc.os?.cliente] : [];
-  });
+  const osSolicitacoes = termosOSDasSolicitacoes('oc', o);
   const campos = [o.codigo, o.fornecedor?.nome, o.fornecedor?.cnpj, o.obra || nomeObra(o.obraId), o.os?.numero,
     o.os?.cliente, ...osSolicitacoes, ...(o.itens || []).map(i => i.descricao)];
   return chaveNome(campos.filter(Boolean).join(' ')).includes(termo);
@@ -945,6 +1017,7 @@ function editorOC(el, id, scId, itemScId) {
     el.innerHTML = '<div class="aviso info">Todos os itens desta solicitação já estão em compras válidas. Acompanhe as entregas ou revise as compras existentes antes de comprar novamente.</div>'; return;
   }
   if (!oc.itens.length) oc.itens = [{}, {}];
+  const osPeloDetalhe = existente && (existente.vinculoOSAcompanhamento || idsSolicitacoesVinculoOS('oc', existente).length > 0);
   S.ocEditando = oc;
 
   // Fornecedor já preenchido quando dá para saber quem é: a mesma conta que a
@@ -1018,10 +1091,9 @@ function editorOC(el, id, scId, itemScId) {
         // aquele material: é o que responde "quanto custou essa fachada".
         '<div class="linha">' +
           campo('Nº da O.S. (opcional)', entrada('osNumero', (oc.os || {}).numero || '',
-            { placeholder: 'ex.: 22826', inputmode: 'numeric' }),
-            'Liga a compra ao trabalho do cliente. Deixe vazio se for compra de estoque.') +
-          '<div class="campo"><label>&nbsp;</label>' +
-            '<button class="btn" id="ocBuscarOS" type="button">🔎 Buscar O.S.</button></div>' +
+            { placeholder: 'Número da O.S.', inputmode: 'numeric', somenteLeitura: !!osPeloDetalhe }),
+            osPeloDetalhe ? 'Para alterar o vínculo, salve a edição e abra Ordem de serviço na ficha da compra.' : 'Liga a compra ao trabalho do cliente. Deixe vazio se for compra de estoque.') +
+          (osPeloDetalhe ? '' : '<div class="campo"><button class="btn" id="ocBuscarOS" type="button">🔎 Buscar O.S.</button></div>') +
         '</div>' +
         '<div id="ocOsInfo">' + (oc.os && oc.os.numero
           ? '<div class="aviso bom" style="text-align:left"><strong>O.S. ' + esc(oc.os.numero) + ' — ' +
@@ -1504,7 +1576,6 @@ function telaOC(el, id) {
           '<h3>Dados</h3>' +
           '<p>' +
             '<b>Destino:</b> ' + esc(o.obra || nomeObra(o.obraId)) + '<br>' +
-            ((o.os && o.os.numero) ? '<b>O.S.:</b> ' + esc(o.os.numero) + ' — ' + esc(o.os.cliente || '') + '<br>' : '') +
             '<b>Emissão:</b> ' + fmt.data(o.dataEmissao) + '<br>' +
             '<b>Entrega prevista:</b> ' + (o.entregaPrevista ? fmt.data(o.entregaPrevista) : '—') + '<br>' +
             '<b>Prazo:</b> ' + esc(o.prazoEntrega || '—') + '<br>' +
@@ -1527,12 +1598,14 @@ function telaOC(el, id) {
             : '<div class="aviso atencao">Aguardando o número da ordem chegar do servidor. ' +
               'O link do fornecedor e o WhatsApp liberam assim que sincronizar.</div>') +
         '</div>' +
+        '<section class="cartao"><h3>Ordem de serviço</h3><div data-vinculo-os></div></section>' +
         htmlReferenciasERP(o) +
         '<div class="cartao"><h3>Histórico</h3>' + linhaTempo(o.historico) + '</div>' +
         '<div class="cartao"><button class="btn perigo" id="apagarOC" style="width:100%">Apagar ordem de compra</button></div>' +
       '</div>' +
     '</div>';
 
+  montarVinculosDocumentoOS(el.querySelector('[data-vinculo-os]'), 'oc', o);
   ligarReferenciasERP(el, o);
   // Ações de fluxo
   el.querySelectorAll('[data-fluxo]').forEach((b) => b.addEventListener('click', () => avancarOC(o, b.dataset.fluxo)));

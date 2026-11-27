@@ -4,7 +4,7 @@ import {JSDOM} from 'jsdom';
 
 const dom = new JSDOM('<header></header><main></main>',{runScripts:'outside-only',url:'https://compras.invalid/'});
 const w = dom.window, doc = w.document, main = doc.querySelector('main');
-w.eval(['ui.js','qualificacao.js','compras.js','transporte.js','detalhes-acompanhamento.js','acompanhamento.js'].map(f=>readFileSync(f,'utf8')).join('\n')+'\nwindow.grade=TELAS.acompanhamento;');
+w.eval(['ui.js','qualificacao.js','compras.js','vinculo-os.js','transporte.js','detalhes-acompanhamento.js','acompanhamento.js'].map(f=>readFileSync(f,'utf8')).join('\n')+'\nwindow.grade=TELAS.acompanhamento;');
 w.S = {perfil:'escritorio',reg:{sc:[],oc:[],cot:[]}};
 w.lista = col => w.S.reg[col] || [];
 w.achar = (col,id) => w.lista(col).find(r=>r.id===id);
@@ -45,7 +45,7 @@ w.S.reg.oc=[{id:'oc1',codigo:'OC de exemplo',situacao:'entregue',itens:[{id:'i',
 
 const $=s=>main.querySelector(s);
 const rows=()=>[...main.querySelectorAll('.acomp-pedido')];
-const row=os=>rows().find(x=>x.querySelector('tr').children[1].textContent===os);
+const row=os=>rows().find(x=>x.querySelector('.acomp-numero-os').textContent===os);
 const evento=(el,tipo)=>el.dispatchEvent(new w.Event(tipo,{bubbles:true}));
 const selecionar=(el,v)=>{el.value=v;evento(el,'change');};
 const esperar=()=>new Promise(r=>setTimeout(r,0));
@@ -74,6 +74,21 @@ assert.equal(row('OS vinc').querySelector('a[href*="/nova/"]'),null);
 row('OS vinc').querySelector('.acomp-editar-status').click();
 assert.deepEqual([...dialog().querySelectorAll('option')].map(o=>o.value),['RECEBIDO']);
 clicarDialog('Voltar');
+const apiNormal=w.api;
+w.api=async(acao,...args)=>{
+  if(acao==='alterarStatusAcompanhamento'){
+    vazio.conferenciaAcompanhamento={status:'COMPRADO',por:'Outra pessoa de teste'};
+    throw Object.assign(new Error('O status mudou em outro aparelho.'),{status:409});
+  }
+  return apiNormal(acao,...args);
+};
+escolherStatus('OS sem-status','ORÇANDO');await esperar();
+assert.match(dialog().querySelector('[role=alert]').textContent,/mudou em outro aparelho/);
+assert(dialog().querySelector('footer .primario').disabled);
+dialog().querySelector('[data-rever-status]').click();await esperar();
+assert.equal(dialog().querySelector('select').value,'COMPRADO');
+w.api=apiNormal;
+clicarDialog('Voltar ao original');await esperar();
 escolherStatus('OS sem-status','ORÇANDO');await esperar();
 assert.equal(row('OS sem-status').querySelector('.acomp-status-orcando')!==null,true);
 assert.match(row('OS sem-status').querySelector('.acomp-aviso').textContent,/Na planilha · Em branco/);

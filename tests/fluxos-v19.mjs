@@ -6,7 +6,7 @@ const clone=x=>JSON.parse(JSON.stringify(x));
 function cliente(seed={}){
  const dom=new JSDOM('<body><main id="pagina"></main></body>',{runScripts:'outside-only',url:'https://test.invalid/'}),w=dom.window;
  w.S={cfg:{empresa:{nomeCurto:'Teste'},obras:[],unidades:['un','kg','m²']},reg:clone(seed),quem:'Teste',_catalogo:{produtos:[]}};
- w.eval(['ui.js','qualificacao.js','compras.js','rede.js','cotacao.js'].map(f=>readFileSync((process.argv[2] && ['compras.js','cotacao.js'].includes(f) ? process.argv[2]+'/' : '')+f,'utf8')).join('\n'));
+ w.eval(['ui.js','qualificacao.js','compras.js','vinculo-os.js','rede.js','cotacao.js'].map(f=>readFileSync((process.argv[2] && ['compras.js','cotacao.js'].includes(f) ? process.argv[2]+'/' : '')+f,'utf8')).join('\n'));
  w.lista=c=>w.S.reg[c]||[];w.achar=(c,id)=>w.lista(c).find(x=>x.id===id);w.podeVer=()=>true;w.ehDirecao=()=>true;
  w.historiar=(r,t)=>[...(r.historico||[]),{o_que:t}];w.irPara=()=>{};w.render=()=>{};w.cabecalho=(t,s,acoes='')=>{let h=w.document.querySelector('header');if(!h){h=w.document.createElement('header');w.document.body.prepend(h);}h.innerHTML=acoes;};
  w.toasts=[];w.toast=t=>w.toasts.push(t);w.confirmar=async()=>true;w.perguntar=async()=> 'Sem restante';w.hojeISO=()=> '2026-10-05';
@@ -54,4 +54,23 @@ await test('Editor envia versão aberta e não herda operação de recebimento',
 
 await test('Anexar foto usa operação de recebimento e preserva a identidade existente',async()=>{const o={...clone(oc),recebimentos:[{id:'r1',itens:[{itemId:'i1',qtd:4}],fotos:[],fotosPendentes:1}]};const w=cliente({oc:[o]});w.URL.createObjectURL=()=> 'blob:teste';w.encolherFoto=async f=>f;w.enviarArquivo=async()=>({id:'foto1'});w.anexarFotoRecebimento('o1','r1');const input=w.document.getElementById('anexFoto');Object.defineProperty(input,'files',{value:[new w.File(['imagem'],'foto.jpg',{type:'image/jpeg'})]});input.dispatchEvent(new w.Event('change'));await new Promise(r=>setTimeout(r,0));w.modal.opcoes.acoes[1].aoClicar(w.modal.fundo);const saved=w.gravacoes.find(g=>g.c==='oc')?.r;assert(saved);assert.equal(saved._operacao,'recebimento');assert.equal(saved.recebimentos[0].itens[0].qtd,4);assert.deepEqual(saved.recebimentos[0].fotos,['foto1']);});
 await test('Dados da empresa incompletos aparecem apenas para quem pode configurar',()=>{const w=cliente({oc:[{...clone(oc),situacao:'rascunho'}]});w.htmlApoioOC=()=>'';w.htmlReferenciasERP=()=>'';w.ligarReferenciasERP=()=>{};w.telaOC(w.document.querySelector('main'),'o1');assert.match(w.document.querySelector('main').textContent,/Cadastro da empresa incompleto/);w.podeVer=()=>false;w.telaOC(w.document.querySelector('main'),'o1');assert(!w.document.querySelector('main').textContent.includes('Cadastro da empresa incompleto'));});
+await test('Vínculo de O.S. distingue pedidos na mesma ordem e alcança a origem pelo saldo e pelo histórico', () => {
+  const a = {id:'pedido-a', codigo:'Pedido A', cotIds:['cot-raiz'], os:{numero:'111',cliente:'Exemplo A'}, vinculoOSAcompanhamento:{por:'Teste'}};
+  const b = {id:'pedido-b', codigo:'Pedido B', ocIds:['ordem-teste'], os:{numero:'222',cliente:'Exemplo B'}};
+  const raiz = {id:'cot-raiz', os:{numero:'antiga'}}, filha = {id:'cot-saldo', cotacaoOrigemId:raiz.id};
+  const ordem = {id:'ordem-teste', cotacaoId:filha.id};
+  const w = cliente({sc:[a,b],cot:[raiz,filha],oc:[ordem]});
+  const caixa = w.document.querySelector('main'), destinos = [];
+  w.montarVinculoOS = (el,tipo,r) => destinos.push([tipo,r.id]);
+  w.montarVinculosDocumentoOS(caixa,'oc',ordem);
+  assert.deepEqual(destinos.sort(),[['sc',a.id],['sc',b.id]]);
+  assert(w.correspondeBuscaOC(ordem,'Exemplo A'));
+  assert(w.correspondeBuscaOC(ordem,'222'));
+  assert.equal(w.osParaDocumentoDerivado(filha).numero,'111');
+  w.S.reg.cot[1].scIds = [b.id];
+  assert.equal(w.osParaDocumentoDerivado(w.achar('cot',filha.id)),null);
+  destinos.length = 0;
+  w.montarVinculosDocumentoOS(caixa,'cot',{id:'avulsa'});
+  assert.deepEqual(destinos,[['cot','avulsa']]);
+});
 console.log(`${checks} verificações passaram; ${failures} falharam`);if(failures)process.exitCode=1;

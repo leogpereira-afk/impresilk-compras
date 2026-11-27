@@ -67,7 +67,7 @@ function resumoPlanilhaCompraSC(sc, linha) {
   const emAberto = !arquivo && linha && !['RECEBIDO','CANCELADO'].includes(linha.status) && sc.situacao !== 'recusada';
   const contador = emAberto && dia ? '<span data-dia-contador="'+esc(dia)+'" data-tipo-contador="idade"></span>' : '';
   return '<section class="acomp-importacao"><h3>Pedido da planilha</h3><p class="acomp-material-original">' + esc(fonte.materialTexto ?? '') +
-    '</p><p>Status original · '+esc(fonte.status || 'Em branco')+'</p>'+(contador ? '<p>'+contador+'</p>' : '')+
+    '</p><p class="acomp-os-original">O.S. original da planilha · '+esc(fonte.osTexto || 'Em branco')+'</p><p>Status original · '+esc(fonte.status || 'Em branco')+'</p>'+(contador ? '<p>'+contador+'</p>' : '')+
     (conferida ? '<p>Última conferência · '+esc(conferida.status || 'Em branco')+(registrada ? ' · '+esc(registrada) : '')+(conferida.por ? ' · '+esc(conferida.por) : '')+'</p>' : '')+
     (arquivo ? '<p>Arquivado em '+esc(dataAcompanhamento(arquivo.em))+'</p>' : '')+
     (linha?.movimentada ? '<p>Situação nas ordens do Compras · '+esc(linha.automatico || 'Sem status')+'</p>' : '')+'</section>';

@@ -4,7 +4,7 @@ import { createRequire } from 'node:module';
 const { JSDOM } = createRequire(import.meta.url)('jsdom');
 const dom = new JSDOM('<header></header><main></main>', { runScripts: 'outside-only', url: 'https://compras.invalid/' });
 const w = dom.window;
-w.eval(['ui.js', 'qualificacao.js', 'compras.js', 'transporte.js', 'detalhes-acompanhamento.js', 'acompanhamento.js'].map(file => readFileSync(file, 'utf8')).join('\n') + '\nwindow.abrirGrade=TELAS.acompanhamento');
+w.eval(['ui.js', 'qualificacao.js', 'compras.js','vinculo-os.js', 'transporte.js', 'detalhes-acompanhamento.js', 'acompanhamento.js'].map(file => readFileSync(file, 'utf8')).join('\n') + '\nwindow.abrirGrade=TELAS.acompanhamento');
 w.S = { perfil: 'escritorio', reg: { sc: [], cot: [], oc: [] } };
 w.lista = col => w.S.reg[col].filter(r => !r.apagadoEm).sort((a,b) => String(b.criadoEm || '').localeCompare(String(a.criadoEm || '')));
 w.cabecalho = (_titulo, _sub, html) => { w.document.querySelector('header').innerHTML = html; };

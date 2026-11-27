@@ -69,6 +69,8 @@ jobs:
           node tests/acompanhamento.mjs
           node tests/arquivo-acompanhamento.mjs
           node tests/arquivo-acompanhamento-ui.mjs
+          node tests/vinculo-os-ui.mjs
+          node tests/vinculo-os-servidor.mjs
           node tests/baixas-parciais.mjs
           node tests/solicitacao-cadastro.mjs
           node tests/solicitante-rh.mjs
