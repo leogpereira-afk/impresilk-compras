@@ -4,6 +4,9 @@ import {JSDOM} from 'jsdom';
 
 const dom=new JSDOM('<header></header><main></main>',{runScripts:'outside-only',url:'https://compras.invalid/'});
 const w=dom.window, doc=w.document, main=doc.querySelector('main');
+for (const nome of ['styles.css','silk-design.css','acompanhamento.css','detalhes-acompanhamento.css']) {
+  const estilo=doc.createElement('style');estilo.textContent=readFileSync(nome,'utf8');doc.head.appendChild(estilo);
+}
 w.eval(['ui.js','qualificacao.js','compras.js','vinculo-os.js','rede.js','produtos.js','transporte.js','detalhes-acompanhamento.js','acompanhamento.js']
   .map(f=>readFileSync(f,'utf8')).join('\n')+'\nwindow.abrirGrade=TELAS.acompanhamento;');
 const sc={id:'s',codigo:'SC exemplo',criadoEm:'2026-11-01T12:00:00Z',situacao:'aprovada',
@@ -18,7 +21,7 @@ w.render=()=>w.abrirGrade(main);
 const chamadas=[];let falhar=false;
 w.api=async(acao,p)=>{
   chamadas.push({acao,p:JSON.parse(JSON.stringify(p))});
-  if(falhar)throw new Error('Sem conexão');
+  if(falhar)throw Object.assign(new Error(falhar===409?'O recebimento mudou em outro aparelho.':'Sem conexão'),{status:falhar===409?409:0});
   const atual=w.S.reg.sc[0];const evento={id:p.operacaoId,itemId:p.itemId,qtd:p.recebidoTotal,anterior:p.recebidoAnterior,em:'2026-11-27T20:00:00Z',por:'Pessoa fictícia'};
   const registro={...atual,recebimentosSemOrdem:[...(atual.recebimentosSemOrdem||[]),evento],situacao:'em_compra'};
   return {ok:true,id:p.id,registro};
@@ -30,6 +33,7 @@ const tick=()=>new Promise(r=>setTimeout(r,0));
 async function salvar(id,valor){
   const botao=item(id).querySelector('[data-marcar-sem-ordem]');assert(botao);botao.click();
   assert.match(dialog().textContent,/sem ordem/i);
+  assert.equal(w.getComputedStyle(dialog().querySelector('[data-atualizar-sem-ordem]')).display,'none','atualização só aparece após conflito');
   const campo=dialog().querySelector('[data-recebido-sem-ordem]');assert(campo);campo.value=valor;
   [...dialog().querySelectorAll('footer button')].find(b=>b.textContent==='Salvar recebimento').click();
   await tick();
@@ -61,6 +65,10 @@ const antes=chamadas.length;[...dialog().querySelectorAll('footer button')].find
 assert.equal(chamadas.length,antes,'entrada inválida não apaga uma marcação anterior');
 assert.match(dialog().querySelector('[role=alert]').textContent,/quantidade válida/);
 doc.querySelector('.fundo-modal footer button').click();
+falhar=409;await salvar('a','2');
+assert.match(dialog().querySelector('[role=alert]').textContent,/mudou em outro aparelho/);
+assert.notEqual(w.getComputedStyle(dialog().querySelector('[data-atualizar-sem-ordem]')).display,'none','conflito oferece atualizar os dados');
+falhar=false;dialog().querySelector('[data-atualizar-sem-ordem]').click();await tick();assert.equal(dialog(),null);
 w.podeVer=()=>true;w.abaPodeEscrever=()=>false;w.render();
 assert.equal(main.querySelector('[data-marcar-sem-ordem]'),null);
 dom.window.close();

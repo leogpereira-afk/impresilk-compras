@@ -64,7 +64,7 @@
 .vinculo-os-busca { align-items: flex-end; margin-bottom: .75rem; }
 .vinculo-os-busca label { display: grid; gap: .3rem; flex: 1 1 11rem; }
 .vinculo-os-busca input { width: 100%; min-width: 0; }
-[data-rever-os][hidden], [data-rever-status][hidden] { display: none; }
+[data-rever-os][hidden], [data-rever-status][hidden], [data-atualizar-sem-ordem][hidden] { display: none; }
 @media (max-width: 650px) {
   .acomp-rolagem { max-height: none; overflow: visible; border: 0; background: none; }
   .acomp-tabela { display: block; min-width: 0; width: 100%; }
