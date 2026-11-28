@@ -61,7 +61,7 @@ function situacaoAcompanhamento(sc, contexto) {
     const pedido = Math.max(0, Number(item.qtd) || 0);
     const totais = historicoItemSC(sc, item, ordens).reduce((soma, movimento) => ({
       comprado: soma.comprado + movimento.comprado, recebido: soma.recebido + movimento.recebido
-    }), { comprado: 0, recebido: 0 });
+    }), { comprado: totalRecebidoSemOrdem(sc,item.id), recebido: totalRecebidoSemOrdem(sc,item.id) });
     return { pedido, ...totais, faltaComprar: pedido - totais.comprado, faltaReceber: pedido - totais.recebido };
   });
   // Uma quantidade ausente no histórico impede dar toda a solicitação por atendida.
@@ -88,12 +88,14 @@ function linhasAcompanhamento() {
     const usarFonte = fonte && !contexto.movimentada && (sc.origem === 'planilha de compras' || !['recusada','cancelada'].includes(sc.situacao));
     const automatico = usarFonte ? String(fonte.status ?? '') : atual.status;
     const conferencia = sc.conferenciaAcompanhamento;
-    const status = conferencia?.status ?? automatico;
+    const temManual = (sc.itens || []).some(item => totalRecebidoSemOrdem(sc,item.id) > 0);
+    const status = temManual ? atual.status : (conferencia?.status ?? automatico);
     return {
-      sc, automatico, ordens:contexto.ordens, movimentada:contexto.movimentada, data: fonte?.carimboTexto ?? dataAcompanhamento(sc.criadoEm), numero, numeroVinculado, pessoa, materiais,
+      sc, automatico, temManual, ordens:contexto.ordens, movimentada:contexto.movimentada, data: fonte?.carimboTexto ?? dataAcompanhamento(sc.criadoEm), numero, numeroVinculado, pessoa, materiais,
       mes: dataEntregaLocal(sc.criadoEm).slice(0,7), arquivada: !!sc.arquivadoAcompanhamento,
-      setor: fonte?.setorTexto ?? sc.setor ?? '', status, aviso: usarFonte ? '' : atual.aviso,
-      finalizada: ['RECEBIDO','CANCELADO'].includes(status) && (
+      setor: fonte?.setorTexto ?? sc.setor ?? '', status,
+      aviso: temManual && contexto.emCotacao && status === 'RECEBIDO' ? 'Cotação em aberto · confira antes de arquivar' : (usarFonte ? '' : atual.aviso),
+      finalizada: ['RECEBIDO','CANCELADO'].includes(status) && !(temManual && contexto.emCotacao) && (
         (!contexto.movimentada && sc.situacao !== 'recusada') || ['RECEBIDO','CANCELADO'].includes(automatico)
       ),
       busca: chaveNome([sc.codigo, numero, fonte?.osTexto, sc.os?.cliente, pessoa, sc.solicitante?.idPessoa, ...materiais].filter(Boolean).join(' '))
@@ -121,6 +123,7 @@ function opcoesStatusDoPedido(linha) {
   const sc = linha.sc;
   if (sc.situacao === 'recusada') return [];
   if (sc.origem !== 'planilha de compras' && sc.situacao === 'cancelada') return ['CANCELADO'];
+  if (linha.temManual) return [linha.automatico];
   if (linha.automatico === 'RECEBIDO') return ['RECEBIDO'];
   return ['',...statusPlanilhaCompras];
 }
@@ -192,7 +195,7 @@ function editarStatusAcompanhamento(linha) {
     (fonte ? '<p>Status original da planilha · '+esc(fonte.status || 'Sem status')+'</p>' : '')+
     (linha.movimentada || !fonte ? '<p>Status pelo fluxo de compras · '+esc(linha.automatico || 'Sem status')+'</p>' : '')+
     (conferencia ? '<p>Última alteração · '+esc(dataAcompanhamento(conferencia.em))+' · '+esc(conferencia.por || '')+'</p>' : '')+
-    '<p class="legenda">Quantidades e saldos vêm das ordens e dos recebimentos registrados.</p>'+
+    '<p class="legenda">Quantidades e saldos vêm das ordens e dos recebimentos registrados, inclusive os manuais sem ordem.</p>'+
     '<p class="aviso ruim" role="alert" hidden></p><div data-origens-status hidden>' + acoesOrigens + acoesCotacoes + '</div>' +
     '<button type="button" class="btn" data-rever-status hidden>Rever status atual</button>',acoes});
   const seletorStatus = fundo.querySelector('select');
@@ -227,17 +230,70 @@ function editarStatusAcompanhamento(linha) {
   };
 }
 
+function editarRecebimentoSemOrdem(linha, item) {
+  const sc = linha.sc;
+  const anterior = totalRecebidoSemOrdem(sc,item.id);
+  const movimentos = historicoItemSC(sc,item,linha.ordens || []);
+  const comprometido = movimentos.reduce((n,m) => n + m.comprado + m.reservado,0);
+  const limite = Math.max(0,Number(item.qtd) - comprometido);
+  let salvando = false, ultimoValor = null, operacaoId = '';
+  const fundo = abrirModal({titulo:'Recebimento manual · sem ordem',corpo:
+    '<p><strong>'+esc(item.descricao || 'Material')+'</strong></p>'+
+    '<p class="legenda">Informe o total já recebido sem ordem para este material. Para corrigir uma marcação, informe o novo total; use zero para desmarcar.</p>'+
+    '<p>Quantidade solicitada: '+esc(quantidadeAcompanhamento.format(Number(item.qtd)))+' '+esc(item.unid || '')+
+      ' · Limite sem ordem: '+esc(quantidadeAcompanhamento.format(limite))+' '+esc(item.unid || '')+'</p>'+
+    '<label class="acomp-selecao-status">Total recebido sem ordem <input type="text" inputmode="decimal" data-recebido-sem-ordem value="'+
+      esc(anterior ? String(anterior).replace('.',',') : '')+'" placeholder="Ex.: 1,5"></label>'+
+    '<p class="aviso ruim" role="alert" hidden></p><button type="button" class="btn" data-atualizar-sem-ordem hidden>Atualizar dados</button>',
+    acoes:[{texto:'Voltar',aoClicar:fecharEste},{texto:'Salvar recebimento',classe:'primario',aoClicar:async f => {
+      if (salvando) return;
+      const erro = f.querySelector('[role=alert]'), campo = f.querySelector('[data-recebido-sem-ordem]');
+      const texto = campo.value.trim();
+      if (!/^\d+(?:[.,]\d{1,12})?$/.test(texto)) { erro.hidden=false; erro.textContent='Informe uma quantidade válida, como 1 ou 1,5.'; return; }
+      const valor = numeroBR(texto);
+      if (!Number.isFinite(valor) || valor > limite + 0.001) { erro.hidden=false; erro.textContent='A quantidade ultrapassa o saldo disponível sem ordem.'; return; }
+      if (ultimoValor !== valor) { operacaoId=crypto.randomUUID(); ultimoValor=valor; }
+      erro.hidden=true; salvando=true;
+      const botao = [...f.querySelectorAll('footer button')].at(-1);
+      if (botao) botao.disabled=true;
+      try {
+        const r = await api('registrarRecebimentoSemOrdem',{id:sc.id,itemId:item.id,
+          itemBase:[item.id,Number(item.qtd),item.unid || '',item.materialId || '',item.descricao || ''],
+          recebidoTotal:valor,recebidoAnterior:anterior,operacaoId});
+        if (!r?.ok || r.registro?.id !== sc.id) throw new Error('O servidor não confirmou o recebimento.');
+        const indice = S.reg.sc.findIndex(s => s.id === sc.id);
+        if (indice >= 0) S.reg.sc[indice] = r.registro;
+        if (typeof gravarCache === 'function') await gravarCache();
+        await puxar();
+        if (f.isConnected) fecharEste(f);
+        if (typeof rotaAtual !== 'function' || rotaAtual().tela === 'acompanhamento') render();
+        toast('Recebimento sem ordem salvo e sincronizado.','bom');
+      } catch (e) {
+        if (!f.isConnected) return;
+        erro.hidden=false; erro.textContent=e.message || 'Não foi possível salvar. Confira a conexão.';
+        if (e.status === 409) f.querySelector('[data-atualizar-sem-ordem]').hidden=false;
+      } finally { salvando=false; if (botao) botao.disabled=false; }
+    }}]});
+  fundo.querySelector('[data-atualizar-sem-ordem]').onclick = async () => {
+    await puxar();
+    if (S.erroSync) { const erro=fundo.querySelector('[role=alert]'); erro.hidden=false; erro.textContent=S.erroSync; return; }
+    if (fundo.isConnected) fecharEste(fundo);
+    if (typeof rotaAtual !== 'function' || rotaAtual().tela === 'acompanhamento') render();
+  };
+}
+
 function materiaisNaGradeAcompanhamento(linha) {
   const {sc, materiais} = linha;
   if (sc.origem === 'planilha de compras' || !(sc.itens || []).length) return materiais.map(esc).join('\n');
   return sc.itens.map(item => {
     const movimentos = historicoItemSC(sc, item, linha.ordens || []);
-    const recebido = movimentos.reduce((total,m) => total + m.recebido, 0);
+    const manual = totalRecebidoSemOrdem(sc,item.id);
+    const recebido = movimentos.reduce((total,m) => total + m.recebido, manual);
     const pedido = Math.max(0, Number(item.qtd) || 0);
     const completo = pedido > 0 && recebido + 0.001 >= pedido;
     const qtd = n => quantidadeAcompanhamento.format(n);
     const estado = recebido > 0
-      ? '<span class="acomp-material-estado'+(completo?' recebido':' parcial')+'">'+(completo?'✓ Recebido':'Recebido')+' · '+esc(qtd(recebido))+' / '+esc(qtd(pedido))+'</span>'
+      ? '<span class="acomp-material-estado'+(completo?' recebido':' parcial')+'">'+(completo?'✓ Recebido':'Recebido')+' · '+esc(qtd(recebido))+' / '+esc(qtd(pedido))+(manual > 0 ? ' · sem ordem: '+esc(qtd(manual)) : '')+'</span>'
       : '';
     const podeReceber = !linha.arquivada && !sc._pendente && podeVer('recebimento') && !completo &&
       (typeof abaPodeEscrever !== 'function' || abaPodeEscrever());
@@ -245,8 +301,15 @@ function materiaisNaGradeAcompanhamento(linha) {
       m.linha.id != null && m.recebido + 0.001 < m.qtd).map(m =>
       '<button type="button" class="acomp-marcar-recebido" data-marcar-recebido="'+esc(m.oc.id)+'" data-item-origem="'+esc(item.id)+'" data-item-oc="'+esc(m.linha.id)+'">Marcar recebido'+
       (movimentos.length > 1 ? ' · '+esc(m.oc.codigo || 'ordem') : '')+'</button>').join('') : '';
+    const comprometido = movimentos.reduce((total,m) => total + m.comprado + m.reservado,0);
+    const podeManual = !linha.arquivada && !sc._pendente && ['direcao','escritorio'].includes(S.perfil) &&
+      (typeof abaPodeEscrever !== 'function' || abaPodeEscrever()) && !['cancelada','recusada'].includes(sc.situacao) &&
+      linha.status !== 'CANCELADO' && item.id != null && pedido > 0 &&
+      (manual > 0 || (comprometido <= 0.001 && ['COMPRADO','PARCIALMENTE RECEBIDO'].includes(linha.status)));
+    const acaoManual = podeManual ? '<button type="button" class="acomp-marcar-recebido" data-marcar-sem-ordem="'+esc(item.id)+'">'+
+      (manual > 0 ? 'Ajustar sem ordem' : 'Marcar recebido · sem ordem')+'</button>' : '';
     return '<div class="acomp-material" data-item-acomp="'+esc(item.id)+'"><span>'+esc(descritivoAcompanhamento(item))+'</span>'+
-      (estado || acoes ? '<span class="acomp-material-acoes">'+estado+acoes+'</span>' : '')+'</div>';
+      (estado || acoes || acaoManual ? '<span class="acomp-material-acoes">'+estado+acoes+acaoManual+'</span>' : '')+'</div>';
   }).join('\n');
 }
 
@@ -386,6 +449,15 @@ TELAS.acompanhamento = function (el) {
     return gravarArquivo(ids,false,mesEscolhido);
   };
   tabela.addEventListener('click', evento => {
+    const manual = evento.target.closest('[data-marcar-sem-ordem]');
+    if (manual) {
+      const linha = exibidas[Number(manual.closest('tbody').dataset.indice)];
+      const sc = achar('sc',linha.sc.id), item = (sc?.itens || []).find(i => String(i.id) === manual.dataset.marcarSemOrdem);
+      if (!sc || !item || sc._pendente || sc.arquivadoAcompanhamento || !['direcao','escritorio'].includes(S.perfil) ||
+          (typeof abaPodeEscrever === 'function' && !abaPodeEscrever())) { toast('O pedido mudou. Atualize para conferir.','ruim'); return; }
+      editarRecebimentoSemOrdem({...linha,sc},item);
+      return;
+    }
     const marcar = evento.target.closest('[data-marcar-recebido]');
     if (marcar) {
       const linha = exibidas[Number(marcar.closest('tbody').dataset.indice)];

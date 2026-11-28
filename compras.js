@@ -741,10 +741,18 @@ function ordemDaSolicitacao(sc, oc) {
   if (oc.scIds?.length) return oc.scIds.includes(sc.id);
   return (sc.ocIds || []).includes(oc.id) && linhas.some(linha => (sc.itens || []).some(item => vinculaItemOC(sc,item,oc,linha)));
 }
+function totalRecebidoSemOrdem(sc, itemId) {
+  const eventos = Array.isArray(sc?.recebimentosSemOrdem) ? sc.recebimentosSemOrdem : [];
+  for (let i = eventos.length - 1; i >= 0; i--) if (eventos[i]?.itemId === itemId) {
+    const valor = Number(eventos[i].qtd);
+    return Number.isFinite(valor) && valor > 0 ? valor : 0;
+  }
+  return 0;
+}
 function saldoScPorItem(sc, ordens = lista('oc').filter(o => !o.apagadoEm && o.situacao !== 'cancelada')) {
   return (sc.itens || []).map(item => {
     const pedido = Math.max(0, Number(item.qtd) || 0);
-    let comprado = 0, recebido = 0;
+    let comprado = totalRecebidoSemOrdem(sc,item.id), recebido = comprado;
     for (const o of ordens) {
       for (const i of (o.itens || [])) {
         if (!vinculaItemOC(sc, item, o, i)) continue;

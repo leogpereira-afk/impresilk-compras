@@ -1,4 +1,4 @@
-import { validarDocumento, totalRecebido, situacaoSolicitacao, ordemDaSolicitacao, validarRetiradaOrigem, validarCompromissos, podeArquivarSC, baseConferenciaSC, impedimentoStatusSC, situacaoDoStatusPlanilha } from "../_shared/integridade.ts";
+import { validarDocumento, totalRecebido, totalRecebidoSemOrdem, comprometidoEmOrdens, situacaoSolicitacao, ordemDaSolicitacao, validarRetiradaOrigem, validarCompromissos, podeArquivarSC, baseConferenciaSC, impedimentoStatusSC, situacaoDoStatusPlanilha } from "../_shared/integridade.ts";
 import { referenciasOrdem, referenciaCurta } from "../_shared/os-ordem.js";
 import { consultarVendedoresPublicos } from "../_shared/vendedores.ts";
 import { validarRede, ErroRede } from "../_shared/rede.ts";
@@ -456,8 +456,9 @@ async function gravar(col: string, registro: any, por: string, quem?: Quem | nul
       }
       delete entrada.vinculoOSAcompanhamento;
       if (Array.isArray(entrada.historico)) {
-        const protegidos = new Set((antigo?.historico || []).filter((e: any) => e.evento === "vinculoOSAcompanhamento").map((e: any) => e.id));
-        entrada.historico = entrada.historico.filter((e: any) => e && e.evento !== "vinculoOSAcompanhamento" && !protegidos.has(e.id));
+        const eventosProtegidos = ["vinculoOSAcompanhamento", "recebimentoSemOrdem"];
+        const protegidos = new Set((antigo?.historico || []).filter((e: any) => eventosProtegidos.includes(e.evento)).map((e: any) => e.id));
+        entrada.historico = entrada.historico.filter((e: any) => e && !eventosProtegidos.includes(e.evento) && !protegidos.has(e.id));
       }
     }
     if (col === "sc") {
@@ -469,6 +470,7 @@ async function gravar(col: string, registro: any, por: string, quem?: Quem | nul
       delete entrada.planilhaCompras;
       delete entrada.arquivadoAcompanhamento;
       delete entrada.conferenciaAcompanhamento;
+      delete entrada.recebimentosSemOrdem;
     }
     registro = quem ? reporEscondidos(quem, col, entrada, antigo) : entrada;
     if (quem) {
@@ -715,7 +717,7 @@ Deno.serve(async (req) => {
   const cfg = await lerCfg();
 
   // Identidade: o crachá da Central de Acessos no header Authorization.
-  const ESCRITAS = ["aprovarProposta", "arquivarAcompanhamento", "restaurarAcompanhamento", "alterarStatusAcompanhamento", "vincularOSAcompanhamento", "salvarLote", "apagar", "esvaziarLixeira", "reiniciarNumeracao", "restaurarItem", "salvarCfg", "restaurar"];
+  const ESCRITAS = ["aprovarProposta", "arquivarAcompanhamento", "restaurarAcompanhamento", "alterarStatusAcompanhamento", "registrarRecebimentoSemOrdem", "vincularOSAcompanhamento", "salvarLote", "apagar", "esvaziarLixeira", "reiniciarNumeracao", "restaurarItem", "salvarCfg", "restaurar"];
   const quem: Quem | null = await identificarPorCracha(req, ESCRITAS.includes(action));
   const autenticado = !!quem;
   // Nome que vai para o histórico: se o acesso é próprio, o nome do cadastro
@@ -1016,6 +1018,52 @@ Deno.serve(async (req) => {
         });
         await marcarMudanca("sc");
         return json({ ok:true, id:body.id });
+      }
+
+      // Conferência física de material comprado fora do fluxo de OC. O cliente
+      // informa o total já recebido; o servidor guarda cada ajuste e verifica
+      // o saldo e a versão observada sob o mesmo lock usado pelas compras.
+      case "registrarRecebimentoSemOrdem": {
+        if (!idValidoAcompanhamento(body.id) || !idValidoAcompanhamento(body.itemId) || !idValidoAcompanhamento(body.operacaoId) ||
+            !Array.isArray(body.itemBase) || typeof body.recebidoTotal !== "number" || !Number.isFinite(body.recebidoTotal) ||
+            body.recebidoTotal < 0 || body.recebidoTotal > 1e9 || typeof body.recebidoAnterior !== "number" ||
+            !Number.isFinite(body.recebidoAnterior) || body.recebidoAnterior < 0) throw new ErroRede("Confira o item e a quantidade recebida.");
+        const salvo = await atualizarNegocio("sc",body.id,(sc,contexto) => {
+          if (!sc || sc.apagadoEm || sc.origem === "planilha de compras") throw new ErroRede("Solicitação indisponível.");
+          const eventos = Array.isArray(sc.recebimentosSemOrdem) ? sc.recebimentosSemOrdem : [];
+          const anteriorOperacao = eventos.find((e: any) => e.id === body.operacaoId);
+          if (anteriorOperacao) {
+            if (anteriorOperacao.itemId === body.itemId && anteriorOperacao.qtd === body.recebidoTotal &&
+                anteriorOperacao.anterior === body.recebidoAnterior) return null;
+            throw new ErroConferencia("Este envio já foi usado com outros dados. Atualize e confira.",409);
+          }
+          if (sc.arquivadoAcompanhamento) throw new ErroRede("Restaure o pedido antes de registrar o recebimento.");
+          if (["cancelada","recusada"].includes(sc.situacao)) throw new ErroRede("Este pedido está encerrado.");
+          const item = (sc.itens || []).find((i: any) => i.id === body.itemId);
+          if (!item) throw new ErroRede("Material não encontrado no pedido.");
+          const itemAtual = [item.id,Number(item.qtd),item.unid || "",item.materialId || "",item.descricao || ""];
+          if (!mesmoJson(itemAtual,body.itemBase)) throw new ErroConferencia("O material mudou em outro aparelho. Atualize e confira.",409);
+          const recebidoAnterior = totalRecebidoSemOrdem(sc,item.id);
+          if (Math.abs(recebidoAnterior - body.recebidoAnterior) > 0.000001) throw new ErroConferencia("O recebimento mudou em outro aparelho. Atualize e confira.",409);
+          const ordens = contexto.filter(r => r._col === "oc"), cotacoes = contexto.filter(r => r._col === "cot");
+          const conferencia = sc.conferenciaAcompanhamento;
+          if (conferencia?.status === "CANCELADO" && conferencia.base === baseConferenciaSC(sc,ordens,cotacoes)) throw new ErroRede("Este pedido está cancelado no acompanhamento.");
+          const comprometido = comprometidoEmOrdens(sc,item,ordens);
+          if (recebidoAnterior <= 0 && comprometido > 0.001) throw new ErroRede("Este material tem uma ordem de compra. Registre o recebimento nela.");
+          const limite = Math.max(0,Number(item.qtd) - comprometido);
+          if (body.recebidoTotal > limite + 0.001) throw new ErroRede("A quantidade ultrapassa o saldo sem ordem. Confira as compras vinculadas.");
+          if (Math.abs(body.recebidoTotal - recebidoAnterior) < 0.000001) return null;
+          const em = agora();
+          const evento = {id:body.operacaoId,itemId:item.id,qtd:body.recebidoTotal,anterior:recebidoAnterior,
+            descricao:item.descricao || "",unid:item.unid || "",em,por};
+          const novo = {...sc,recebimentosSemOrdem:[...eventos,evento],atualizadoEm:em,atualizadoPor:por,
+            historico:unirPorId(sc.historico,[{id:idNovo(),em,por,evento:"recebimentoSemOrdem",
+              o_que:"Recebimento manual sem ordem · " + (item.descricao || "material") + ": " + recebidoAnterior + " → " + body.recebidoTotal + " " + (item.unid || "")}])};
+          novo.situacao = situacaoSolicitacao(novo,ordens,cotacoes);
+          return novo;
+        });
+        await marcarMudanca("sc");
+        return json({ok:true,id:body.id,registro:filtrarLeitura(quem,[{...salvo,_col:"sc"}])[0]});
       }
 
       // O PCP já importa as O.S. do Mubisys. Tanto a busca quanto a confirmação

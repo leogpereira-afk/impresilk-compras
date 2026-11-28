@@ -20,6 +20,17 @@ export function validarDocumento(col: string, novo: any, antigo: any) {
     if (f.frete != null) exigir(naoNegativo(f.frete), "Frete da proposta inválido.");
     for (const p of Object.values(f.precos || {})) exigir(naoNegativo(p), "Preço da proposta inválido.");
   }
+  if (col === "sc" && antigo) for (const anterior of (antigo.itens || [])) {
+    const recebido = totalRecebidoSemOrdem(antigo, anterior.id);
+    if (!(recebido > 0)) continue;
+    const atual = novo.itens.find((i: any) => i.id === anterior.id);
+    exigir(atual, "Não remova um item com recebimento manual registrado.");
+    for (const campo of ["unid", "materialId", "descricao"]) {
+      exigir(String(atual[campo] || "").trim().toLowerCase() === String(anterior[campo] || "").trim().toLowerCase(),
+        "Não altere a identidade de um item com recebimento manual registrado.");
+    }
+    exigir(atual.qtd + 0.001 >= recebido, "A quantidade não pode ficar abaixo do recebido sem ordem.");
+  }
   if (col !== "oc") return;
   for (const k of ["frete", "seguro", "desconto", "difalValor", "ipiPerc", "icmsPerc"]) {
     if (novo[k] != null) exigir(naoNegativo(novo[k]), "Valor inválido em " + k + ".");
@@ -79,6 +90,17 @@ export function totalRecebido(oc: any, itemId: string): number {
     .filter((i: any) => i.itemId === itemId).reduce((t: number, i: any) => t + (Number(i.qtd) || 0), 0), 0);
 }
 
+// Cada evento guarda o total conferido até então; o último substitui o anterior,
+// preservando correções na trilha de auditoria sem somá-las duas vezes.
+export function totalRecebidoSemOrdem(sc: any, itemId: string): number {
+  const eventos = Array.isArray(sc?.recebimentosSemOrdem) ? sc.recebimentosSemOrdem : [];
+  for (let i = eventos.length - 1; i >= 0; i--) if (eventos[i]?.itemId === itemId) {
+    const valor = Number(eventos[i].qtd);
+    return Number.isFinite(valor) && valor > 0 ? valor : 0;
+  }
+  return 0;
+}
+
 function vinculaItemOC(sc: any, item: any, oc: any, linha: any) {
   if (sc.id == null || item.id == null) return false;
   if (linha.origemScId || linha.origemScItemId) return linha.origemScId === sc.id && linha.origemScItemId === item.id;
@@ -98,7 +120,7 @@ export function ordemDaSolicitacao(sc: any, oc: any): boolean {
 export function saldoSolicitacao(sc: any, ordens: any[]) {
   const ativas = ordens.filter(o => o && !o.apagadoEm && o.situacao !== "cancelada" && ordemDaSolicitacao(sc,o));
   return (sc.itens || []).map((i: any) => {
-    let recebido = 0;
+    let recebido = totalRecebidoSemOrdem(sc, i.id);
     for (const o of ativas) for (const item of (o.itens || [])) {
       if (!vinculaItemOC(sc, i, o, item)) continue;
       const unidadePedido = String(i.unid || "").trim().toLowerCase();
@@ -159,6 +181,12 @@ export function impedimentoStatusSC(sc: any, status: string, ordens: any[], cota
   }
   const ordensAtivas = ordens.filter(o => !o.apagadoEm && o.situacao !== "cancelada" && ordemDaSolicitacao(sc, o));
   const terminal = status === "RECEBIDO" || status === "CANCELADO";
+  if ((sc.itens || []).some((i: any) => totalRecebidoSemOrdem(sc,i.id) > 0)) {
+    const saldos = saldoSolicitacao(sc,ordensAtivas);
+    const completo = saldos.length > 0 && saldos.every((i: any) => i.pedido > 0 && i.recebido > 0 && i.saldo <= 0.001);
+    if (status !== (completo ? "RECEBIDO" : "PARCIALMENTE RECEBIDO")) return "O status deve refletir os materiais já recebidos sem ordem.";
+    if (completo && cotacaoAbertaDaSC(sc,cotacoes)) return "Há uma cotação aberta para este pedido.";
+  }
   if (ordensAtivas.length) {
     const saldos = saldoSolicitacao(sc, ordensAtivas);
     if (saldos.length && saldos.every((i: any) => i.pedido > 0 && i.recebido > 0 && i.saldo <= 0.001)) {
@@ -172,6 +200,10 @@ export function impedimentoStatusSC(sc: any, status: string, ordens: any[], cota
 
 export function podeArquivarSC(sc: any, ordens: any[], cotacoes: any[]): boolean {
   if (sc.apagadoEm || sc.situacao === "recusada") return false;
+  if ((sc.itens || []).some((i: any) => totalRecebidoSemOrdem(sc,i.id) > 0)) {
+    const saldos = saldoSolicitacao(sc,ordens);
+    return !cotacaoAbertaDaSC(sc,cotacoes) && saldos.length > 0 && saldos.every((s: any) => s.pedido > 0 && s.recebido > 0 && s.saldo <= 0.001);
+  }
   const manual = sc.conferenciaAcompanhamento;
   if (manual && manual.base === baseConferenciaSC(sc, ordens, cotacoes)) {
     return ["RECEBIDO", "CANCELADO"].includes(manual.status) && !impedimentoStatusSC(sc,manual.status,ordens,cotacoes);
@@ -187,6 +219,10 @@ export function podeArquivarSC(sc: any, ordens: any[], cotacoes: any[]): boolean
 export function situacaoSolicitacao(sc: any, ordens: any[], cotacoes: any[]): string {
   if (sc.apagadoEm || ["recusada", "cancelada"].includes(sc.situacao)) return sc.situacao;
   const ocs = ordens.filter(o => o && !o.apagadoEm && o.situacao !== "cancelada" && ordemDaSolicitacao(sc,o));
+  if ((sc.itens || []).some((i: any) => totalRecebidoSemOrdem(sc,i.id) > 0)) {
+    const saldos = saldoSolicitacao(sc,ocs);
+    return saldos.length && saldos.every((s: any) => s.pedido > 0 && s.recebido > 0 && s.saldo <= 0.001) ? "atendida" : "em_compra";
+  }
   if (ocs.length) {
     const saldos = saldoSolicitacao(sc, ocs);
     return saldos.length && saldos.every((s: any) => s.pedido > 0 && s.recebido > 0 && s.saldo <= 0.001) ? "atendida" : "em_compra";
@@ -203,6 +239,11 @@ export function comprometidoItem(o: any, i: any): number {
   return o.encerradaComFalta || o.situacao === 'entregue' ? Math.min(i.qtd, totalRecebido(o, i.id)) : i.qtd;
 }
 
+export function comprometidoEmOrdens(sc: any, item: any, ordens: any[]): number {
+  return ordens.reduce((s, o) => s + (o.itens || []).reduce((n: number, i: any) =>
+    n + (vinculaItemOC(sc,item,o,i) && unidadeCompativel(i.unid,item.unid) ? comprometidoItem(o,i) : 0), 0), 0);
+}
+
 // A retirada disputa o mesmo snapshot usado por quem abre a cotação ou a ordem.
 export function validarRetiradaOrigem(col: string, atual: any, contexto: any[], apagar: boolean) {
   if (!atual) return;
@@ -210,6 +251,8 @@ export function validarRetiradaOrigem(col: string, atual: any, contexto: any[], 
   const ordens = existentes.filter(r => r._col === 'oc');
   const cotacoes = existentes.filter(r => r._col === 'cot');
   if (col === 'sc') {
+    exigir(!(atual.itens || []).some((i: any) => totalRecebidoSemOrdem(atual,i.id) > 0),
+      'Há recebimento sem ordem registrado. Corrija a conferência antes de retirar a solicitação.');
     const aberta = ordens.find(o => !['entregue', 'cancelada'].includes(o.situacao) &&
       (ordemDaSolicitacao(atual, o) || o.scIds?.includes(atual.id) || atual.ocIds?.includes(o.id)));
     exigir(!aberta && !cotacaoAbertaDaSC(atual, cotacoes),
@@ -263,9 +306,8 @@ export function validarCompromissos(col: string, novo: any, antigo: any, context
   const antes = contexto;
   const depois = contexto.filter(r => !(r._col === col && r.id === novo.id)).concat([{ ...novo, _col: col }]);
   const ordens = (lista: any[]) => lista.filter(r => r._col === 'oc');
-  const somaSC = (sc: any, item: any, lista: any[]) => ordens(lista).reduce((s, o) => s + (o.itens || []).reduce((n: number, i: any) => {
-    return n + (vinculaItemOC(sc, item, o, i) && unidadeCompativel(i.unid, item.unid) ? comprometidoItem(o, i) : 0);
-  }, 0), 0);
+  const somaSC = (sc: any, item: any, lista: any[]) =>
+    totalRecebidoSemOrdem(sc,item.id) + comprometidoEmOrdens(sc,item,ordens(lista));
   if (col === 'sc' && antigo) for (const item of antigo.itens || []) {
     if (somaSC(antigo, item, antes) <= 0.001) continue;
     const atual = novo.itens.find((i: any) => i.id === item.id);
@@ -290,7 +332,7 @@ export function validarCompromissos(col: string, novo: any, antigo: any, context
     }
     const itemAntigo = antes.find(r => r._col === 'sc' && r.id === sc.id)?.itens?.find((i: any) => i.id === item.id);
     const reduziu = col === 'sc' && sc.id === novo.id && itemAntigo && item.qtd < itemAntigo.qtd;
-    exigir(!(atual > item.qtd + 0.001 && (atual > anterior + 0.001 || reduziu)), 'O saldo desta solicitação já foi comprometido por outra compra. Atualize e compre somente o saldo disponível.');
+    exigir(!(atual > item.qtd + 0.001 && (atual > anterior + 0.001 || reduziu)), 'O saldo já foi comprometido por compra ou recebido sem ordem. Atualize e compre somente o saldo disponível.');
   }
   if (col === 'oc' && !novo.apagadoEm && novo.situacao !== 'cancelada') for (const i of novo.itens || []) {
     if (!i.origemScId) continue;

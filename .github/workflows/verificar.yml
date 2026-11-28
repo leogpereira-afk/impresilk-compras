@@ -74,6 +74,8 @@ jobs:
           node tests/baixas-parciais.mjs
           node tests/marcacao-acompanhamento.mjs
           node tests/marcacao-acompanhamento-integracao.mjs
+          node tests/recebimento-sem-ordem.mjs
+          node tests/recebimento-sem-ordem-ui.mjs
           node tests/solicitacao-cadastro.mjs
           node tests/solicitante-rh.mjs
           node tests/origens-em-uso.mjs

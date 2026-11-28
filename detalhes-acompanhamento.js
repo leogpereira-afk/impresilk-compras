@@ -89,9 +89,10 @@ function renderDetalhesCompraSC(container, sc, linha) {
   const estat = (nome, valor) => '<div><dt>'+nome+'</dt><dd>'+esc(valor)+'</dd></div>';
   const linhas = (sc.itens || []).map(item => {
     const etapas = historicoItemSC(sc,item,ordens);
-    if (saldoHistorico && !etapas.length) return '';
+    const manual = totalRecebidoSemOrdem(sc,item.id);
+    if (saldoHistorico && !etapas.length && !manual) return '';
     const total = campo => etapas.reduce((n,m) => n+m[campo],0);
-    const comprado = total('comprado'), recebido = total('recebido'), reservado = total('reservado');
+    const comprado = total('comprado') + manual, recebido = total('recebido') + manual, reservado = total('reservado');
     const solicitado = Number(item.qtd) || 0, falta = Math.max(0,solicitado-comprado);
     const q = n => fmt.numero(n, 12)+' '+(item.unid || '');
     const fim = marcoEntregaItem(etapas, solicitado);
@@ -117,10 +118,13 @@ function renderDetalhesCompraSC(container, sc, linha) {
     const disponivel = Math.max(0,falta-reservado);
     const comprar = podeComprar && !saldoHistorico && !sc.arquivadoAcompanhamento && !encerrada && item.id != null && disponivel>0.001 ? '<a class="btn pequeno" href="#/compras/nova/'+encodeURIComponent(sc.id)+'/'+encodeURIComponent(item.id)+'">Comprar item · até '+esc(q(disponivel))+'</a>' : '';
     const saldos = saldoHistorico
-      ? estat('Comprado em ordens do sistema',q(comprado))+estat('Recebido nessas ordens',q(recebido))+estat('A receber nessas ordens',q(Math.max(0,comprado-recebido)))
+      ? estat('Comprado em ordens do sistema',q(total('comprado')))+estat('Recebido nessas ordens',q(total('recebido')))+estat('A receber nessas ordens',q(Math.max(0,total('comprado')-total('recebido'))))
       : estat('Solicitado',q(solicitado))+estat('Comprado',q(comprado))+estat('A comprar',q(falta))+estat('Recebido',q(recebido))+estat('Comprado a receber',q(Math.max(0,comprado-recebido)));
+    const ultimoManual = [...(sc.recebimentosSemOrdem || [])].reverse().find(e => e.itemId === item.id);
+    const descricaoManual = ultimoManual ? '<section class="acomp-lote"><strong>Recebimento manual · sem ordem</strong> · '+esc(q(manual))+
+      (ultimoManual.em ? ' · '+esc(dataAcompanhamento(ultimoManual.em)) : '')+(ultimoManual.por ? ' · '+esc(ultimoManual.por) : '')+'</section>' : '';
     return '<article class="acomp-item"><div class="acomp-item-topo"><h3>'+esc(item.descricao || 'Material sem descrição')+'</h3><span>'+
-      (saldoHistorico && !fim ? '' : idade)+'</span></div><dl>'+saldos+'</dl>'+(reservado?'<p>'+esc(q(reservado))+' em ordem aguardando confirmação.</p>':'')+lotes+comprar+'</article>';
+      (saldoHistorico && !fim ? '' : idade)+'</span></div><dl>'+saldos+'</dl>'+(reservado?'<p>'+esc(q(reservado))+' em ordem aguardando confirmação.</p>':'')+descricaoManual+lotes+comprar+'</article>';
   });
   container.innerHTML = '<div class="acomp-detalhes-itens"><p><strong>Pedido em '+esc(diaTexto(dia))+'</strong></p>'+
     resumoPlanilhaCompraSC(sc,linha)+(linhas.join('') || (sc.planilhaCompras ? '' : '<p>Sem itens registrados.</p>'))+'</div>';
