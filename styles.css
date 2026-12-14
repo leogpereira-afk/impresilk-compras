@@ -278,6 +278,18 @@ body.modal-aberto > #toasts { display: none; }
 .publico .marca-topo { text-align: center; margin-bottom: 18px; }
 .publico .marca-topo img { width: 150px; }
 .publico .marca-topo p { color: rgba(255,255,255,.82); margin: 8px 0 0; font-size: .9rem; }
+.entrada-espera { text-align: center; }
+.entrada-espera p { margin: 8px 0 0; font-size: 1rem; }
+.titulo-google { margin: 0 0 8px; font-size: 1rem; }
+.entrada-google { display: flex; justify-content: center; min-height: 44px; }
+.entrada-google + .dica { margin-top: 8px; }
+.link-senha {
+  display: inline-flex; align-items: center; min-height: 44px; margin: 4px 0 8px;
+  padding: 8px 0; border: 0; background: none; color: var(--cinza);
+  font: inherit; font-size: .88rem; text-align: left; text-decoration: underline; cursor: pointer;
+}
+.link-senha:focus-visible { outline: 3px solid var(--azul); outline-offset: 2px; }
+#loginSenha[hidden] { display: none; }
 
 /* ── Itens (linhas de material/serviço) ────────────────────────────────────── */
 .item-linha { display: grid; grid-template-columns: 1fr 90px 110px 40px; gap: 8px; align-items: end; margin-bottom: 8px; }
