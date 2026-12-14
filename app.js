@@ -301,7 +301,7 @@ async function sair() {
       'Se você sair agora, esse trabalho se perde. Quer tentar sincronizar antes?',
       { perigo: true, ok: 'Sair mesmo assim', cancelar: 'Voltar e sincronizar' });
     if (!ok) { sincronizarAgora(); return; }
-  } else if (!await confirmar('Sair do sistema? Você vai precisar da senha para entrar de novo.', { ok: 'Sair' })) {
+  } else if (!await confirmar('Sair do sistema? Na próxima visita, entre de novo com Google ou com usuário e senha.', { ok: 'Sair' })) {
     return;
   }
   if(!await permitirSaidaEdicao())return;
@@ -309,6 +309,8 @@ async function sair() {
   await limparCacheLocal();
   try {
     for(let i=sessionStorage.length-1;i>=0;i--){const k=sessionStorage.key(i);if(k?.startsWith('compras_rascunho:'))sessionStorage.removeItem(k);}
+    // Sair de propósito desliga a entrada automática. Crachá vencido não passa por aqui.
+    if (typeof EntradaGoogle !== 'undefined' && typeof EntradaGoogle.aoSair === 'function') EntradaGoogle.aoSair();
     AUTH.esquecer();
     localStorage.removeItem(K.perfil);
     localStorage.removeItem(K.usuario);
@@ -359,7 +361,12 @@ function render() {
   const { tela, args } = rotaAtual();
 
   if (PUBLICAS.includes(tela)) { renderPublico(tela, args); return; }
-  if (!AUTH.temCracha()) { telaEntrar(); pintarAvisoAba(); return; }
+  if (!AUTH.temCracha()) {
+    if (_entrandoGoogle) mostrarEntrando();
+    else telaEntrar();
+    pintarAvisoAba();
+    return;
+  }
 
   montarShell();
   pintarAvisoAba();
@@ -468,31 +475,262 @@ document.addEventListener('domo:semsenha', () => {
   render();
 });
 
-/* ── Entrada — login pela Central de Acessos (equipe-auth) ─────────────────── */
+/* ── Entrada — senha (equipe-auth) ou Google (acesso-entrar) ───────────────────
+   O crachá gravado é o mesmo dos dois jeitos: localStorage compras_cracha.
+   O Google em silêncio mora em entrada-google.js. O botão troca o ID token
+   pelo crachá do sistema compras. Sair explícito desliga o automático. */
+const PAPEL_PERFIL = { admin: 'direcao', comprador: 'escritorio', solicitante: 'obra' };
+const URL_ENTRADA_GOOGLE = 'https://heveemylixartyijxewh.supabase.co/functions/v1/acesso-entrar';
+const AVISO_SEM_BOTAO = 'Não consegui carregar o botão do Google. Entre com usuário e senha.';
+const AVISO_SEM_ACESSO = 'Sua conta Google não tem acesso ao Compras. Fale com a gestão.';
+const AVISO_FILA_OUTRO = 'Há alterações pendentes de outro usuário neste aparelho. Entre com o usuário anterior para sincronizar primeiro.';
+let _entrandoGoogle = false;
+let avisoEntradaGoogle = '';
+let senhaEntradaAberta = false;
+let semBotaoGoogle = false;
+
+function googleDisponivel() {
+  return typeof EntradaGoogle !== 'undefined' && !!EntradaGoogle && typeof EntradaGoogle.entrarSistema === 'function';
+}
+function marcouSemAutoGoogle() {
+  try { return localStorage.getItem('impresilk_google_sem_auto') === '1'; } catch { return false; }
+}
+function payloadCracha(token) {
+  try {
+    const parte = String(token || '').split('.')[1];
+    if (!parte) return null;
+    const b64 = parte.replace(/-/g, '+').replace(/_/g, '/');
+    const pad = b64 + '='.repeat((4 - (b64.length % 4)) % 4);
+    const bin = atob(pad);
+    const json = decodeURIComponent(Array.from(bin, (c) => '%' + c.charCodeAt(0).toString(16).padStart(2, '0')).join(''));
+    return JSON.parse(json);
+  } catch { return null; }
+}
+function mostrarEntrando() {
+  const app = document.getElementById('app');
+  if (!app) return;
+  app.dataset.shell = '';
+  app.innerHTML =
+    '<div class="publico"><div class="caixa" style="max-width:420px">' +
+      '<div class="marca-topo"><img src="icons/logo-impresilk.png" alt="Impresilk" width="190"><p>Compras e suprimentos</p></div>' +
+      '<div class="cartao entrada-espera" role="status" aria-live="polite" aria-busy="true">' +
+        '<p>Entrando…</p>' +
+      '</div>' +
+    '</div></div>';
+}
+function anotarFalhaGoogle(r) {
+  const motivo = (r && r.motivo) || '';
+  if (r && r.erro) avisoEntradaGoogle = r.erro;
+  if (motivo === 'recusado' && !avisoEntradaGoogle) avisoEntradaGoogle = AVISO_SEM_ACESSO;
+  if (motivo && motivo !== 'silencio' && motivo !== 'sem-auto') senhaEntradaAberta = true;
+  if (motivo === 'sem-client-id' || motivo === 'script') {
+    semBotaoGoogle = true;
+    if (!avisoEntradaGoogle) avisoEntradaGoogle = AVISO_SEM_BOTAO;
+  }
+}
+function desfazerCrachaNovo(token) {
+  try { if (token && AUTH.cracha() === token) AUTH.esquecer(); } catch { /* segue na tela de senha */ }
+}
+async function aplicarSessao(r, usuario) {
+  invalidarSessaoDados();
+  const id = r.usuario || usuario;
+  if (S.usuarioId && id !== S.usuarioId) {
+    await limparCacheLocal();
+    S.reg = regVazio();
+    S.cfg = null;
+    S.ultimoPull = 0;
+  }
+  S.quem = r.nome || usuario;
+  S.usuarioId = id;
+  S.acessoProprio = true;
+  S.perfil = PAPEL_PERFIL[r.papel] || 'obra';
+  // A restrição vale imediatamente, mesmo se a consulta seguinte falhar.
+  S.reg = registrosVisiveisLocais(S.reg);
+  S.cfg = cfgVisivelLocal(S.cfg);
+  await gravarCache();
+  localStorage.setItem(K.quem, S.quem);
+  localStorage.setItem(K.perfil, S.perfil);
+  localStorage.setItem(K.usuario, S.usuarioId);
+  if (r.trocarSenha) setTimeout(() => toast('Sua senha é temporária. Troque em Configurações.', 'ruim'), 1200);
+}
+async function concluirCrachaGoogle(token, extra) {
+  const corpo = payloadCracha(token) || {};
+  const usuario = (extra && extra.usuario) || corpo.sub || '';
+  const nome = (extra && extra.nome) || corpo.nome || usuario;
+  const papel = (extra && extra.papel) || corpo.papel || '';
+  if (S.fila.length && S.usuarioId && usuario && usuario !== S.usuarioId) {
+    desfazerCrachaNovo(token);
+    return { ok: false, erro: AVISO_FILA_OUTRO };
+  }
+  try { exigirAbaEscrita(); }
+  catch (e) {
+    desfazerCrachaNovo(token);
+    return { ok: false, erro: e.message || '' };
+  }
+  if (AUTH.cracha() !== token) {
+    try { localStorage.setItem('compras_cracha', token); } catch { /* modo privado */ }
+  }
+  // Sem o nome no crachá, a consulta seguinte (puxar) é quem preenche a pessoa.
+  if (!usuario) return { ok: true };
+  await aplicarSessao({
+    usuario, nome, papel,
+    trocarSenha: !!(extra && extra.trocarSenha),
+  }, usuario);
+  return { ok: true };
+}
+function formularioGoogleParado() {
+  const senha = document.getElementById('senha');
+  const usuario = document.getElementById('usuario');
+  if (!senha || !usuario) return true;
+  if (senha.value) return false;
+  let lembrado = '';
+  try { lembrado = localStorage.getItem(K.usuario) || ''; } catch { lembrado = ''; }
+  return usuario.value.trim() === lembrado;
+}
+async function aplicarGoogleTarde(tarde) {
+  if (!tarde || !tarde.token || !formularioGoogleParado()) {
+    if (tarde && tarde.token) desfazerCrachaNovo(tarde.token);
+    return;
+  }
+  const c = await concluirCrachaGoogle(tarde.token);
+  if (!c.ok) {
+    avisoEntradaGoogle = c.erro || '';
+    senhaEntradaAberta = true;
+    if (!AUTH.temCracha()) telaEntrar();
+    return;
+  }
+  await puxar();
+  render();
+}
+async function tentarEntradaGoogle() {
+  if (!googleDisponivel() || !abaPodeEscrever() || marcouSemAutoGoogle()) return;
+  _entrandoGoogle = true;
+  mostrarEntrando();
+  const pedido = EntradaGoogle.entrarSistema('compras', 'compras_cracha');
+  let r;
+  try {
+    r = await new Promise((resolve) => {
+      const t = setTimeout(() => resolve({ motivo: 'silencio', cortado: true }), 8000);
+      pedido.then((v) => { clearTimeout(t); resolve(v || { motivo: 'silencio' }); }, (e) => {
+        clearTimeout(t);
+        const rede = !e || e.message === 'Failed to fetch' || e.name === 'TypeError';
+        resolve({ motivo: rede ? 'rede' : 'script', erro: rede ? 'Sem internet para entrar com o Google.' : '' });
+      });
+    });
+  } finally {
+    _entrandoGoogle = false;
+  }
+  if (r && r.token) {
+    const c = await concluirCrachaGoogle(r.token);
+    if (!c.ok) { avisoEntradaGoogle = c.erro || ''; senhaEntradaAberta = true; }
+    return;
+  }
+  if (r && r.cortado) pedido.then((tarde) => aplicarGoogleTarde(tarde)).catch(() => {});
+  else anotarFalhaGoogle(r);
+}
+function abrirSenhaComAviso(msg, esconderGoogle) {
+  const box = document.getElementById('loginSenha');
+  const btn = document.getElementById('abrirSenha');
+  if (box) box.hidden = false;
+  if (btn) btn.setAttribute('aria-expanded', 'true');
+  if (esconderGoogle) {
+    const bloco = document.getElementById('blocoGoogle');
+    if (bloco) bloco.hidden = true;
+    if (btn) btn.hidden = true;
+  }
+  const erro = document.getElementById('erroEntrar');
+  if (erro && msg && !erro.textContent) erro.innerHTML = '<div class="aviso ruim">' + esc(msg) + '</div>';
+  else if (erro && msg && !erro.querySelector('.aviso')) erro.innerHTML = '<div class="aviso ruim">' + esc(msg) + '</div>';
+}
+function carregarScriptGoogle() {
+  const pronto = () => window.google && window.google.accounts && window.google.accounts.id;
+  if (pronto()) return Promise.resolve(window.google.accounts.id);
+  return new Promise((resolve, reject) => {
+    const fim = (erro) => {
+      clearTimeout(timer);
+      if (pronto()) resolve(window.google.accounts.id);
+      else reject(erro || new Error('script'));
+    };
+    const timer = setTimeout(() => fim(new Error('script')), 8000);
+    let tag = document.querySelector && document.querySelector('script[src^="https://accounts.google.com/gsi/client"]');
+    if (tag && !pronto()) { fim(new Error('script')); return; }
+    if (!document.head) { fim(new Error('script')); return; }
+    tag = document.createElement('script');
+    tag.src = 'https://accounts.google.com/gsi/client?hl=pt-BR';
+    tag.async = true;
+    tag.onload = () => fim();
+    tag.onerror = () => fim(new Error('script'));
+    document.head.appendChild(tag);
+  });
+}
+function pintarBotaoGoogle(clientId, aoToken) {
+  const caixa = document.getElementById('botaoGoogle');
+  if (!caixa || !clientId) { abrirSenhaComAviso(AVISO_SEM_BOTAO, true); return; }
+  carregarScriptGoogle().then((gis) => {
+    if (!document.getElementById('botaoGoogle')) return;
+    try { gis.cancel(); } catch { /* prompt antigo */ }
+    gis.initialize({
+      client_id: clientId,
+      callback: (resp) => { if (resp && resp.credential) aoToken(resp.credential); },
+      ux_mode: 'popup',
+      auto_select: false,
+      cancel_on_tap_outside: true,
+    });
+    caixa.replaceChildren();
+    const largura = Math.max(240, Math.min(320, caixa.offsetWidth || 280));
+    gis.renderButton(caixa, {
+      type: 'standard', theme: 'outline', size: 'large', text: 'signin_with',
+      shape: 'rectangular', width: largura, locale: 'pt-BR', logo_alignment: 'left',
+    });
+  }).catch(() => abrirSenhaComAviso(AVISO_SEM_BOTAO, true));
+}
+
 function telaEntrar() {
   const app = document.getElementById('app');
+  const aviso = avisoEntradaGoogle;
+  const senhaAberta = senhaEntradaAberta;
+  const semBotao = semBotaoGoogle || !googleDisponivel();
+  avisoEntradaGoogle = '';
+  senhaEntradaAberta = false;
+  semBotaoGoogle = false;
+  try { window.google.accounts.id.cancel(); } catch { /* sem o script do Google */ }
+  const mostraGoogle = googleDisponivel() && !semBotao;
+  const aberta = senhaAberta || !mostraGoogle;
+  let usuarioLembrado = '';
+  try { usuarioLembrado = localStorage.getItem(K.usuario) || ''; } catch { usuarioLembrado = ''; }
   app.dataset.shell = '';
   app.innerHTML =
     '<div class="publico"><div class="caixa" style="max-width:420px">' +
       '<div class="marca-topo"><img src="icons/logo-impresilk.png" alt="Impresilk" width="190"><p>Compras e suprimentos</p></div>' +
       '<div class="cartao">' +
         '<h2>Entrar</h2>' +
-        '<div class="campo"><label for="usuario">Usuário</label>' +
-          '<input type="text" id="usuario" value="' + esc(localStorage.getItem(K.usuario) || '') + '" placeholder="seu usuário da equipe" autocomplete="username">' +
-          '<div class="dica">O mesmo login da Central de Acessos. Sem acesso? Fale com a gestão.</div></div>' +
-        '<div class="campo"><label for="senha">Senha</label>' +
-          '<input type="password" id="senha" autocomplete="current-password"></div>' +
-        '<button class="btn primario" id="btnEntrar" style="width:100%">Entrar</button>' +
-        '<div id="erroEntrar" style="margin-top:10px"></div>' +
+        (mostraGoogle
+          ? '<div id="blocoGoogle">' +
+              '<p class="titulo-google">Entrar com Google</p>' +
+              '<div id="botaoGoogle" class="entrada-google"></div>' +
+              '<p class="dica">A mesma conta Google aprovada no Painel. Sem vínculo? Fale com a gestão.</p>' +
+            '</div>'
+          : '') +
+        '<div id="erroEntrar" role="alert" style="margin-top:10px">' +
+          (aviso ? '<div class="aviso ruim">' + esc(aviso) + '</div>' : '') +
+        '</div>' +
+        (mostraGoogle
+          ? '<button type="button" class="link-senha" id="abrirSenha" aria-expanded="' + (aberta ? 'true' : 'false') + '" aria-controls="loginSenha">Não tem Google? Entrar com usuário e senha</button>'
+          : '') +
+        '<div id="loginSenha"' + (aberta ? '' : ' hidden') + '>' +
+          '<div class="campo"><label for="usuario">Usuário</label>' +
+            '<input type="text" id="usuario" value="' + esc(usuarioLembrado) + '" placeholder="seu usuário da equipe" autocomplete="username">' +
+            '<div class="dica">O mesmo login da Central de Acessos. Sem acesso? Fale com a gestão.</div></div>' +
+          '<div class="campo"><label for="senha">Senha</label>' +
+            '<input type="password" id="senha" autocomplete="current-password"></div>' +
+          '<button class="btn primario" id="btnEntrar" style="width:100%">Entrar</button>' +
+        '</div>' +
       '</div>' +
       '<div class="cartao">' +
         '<h3>Fornecedor?</h3>' +
         '<p class="legenda">Cotações e ordens de compra chegam por link direto — não precisa de login.</p>' +
       '</div>' +
     '</div></div>';
-
-  // papel do crachá → perfil interno do motor (nomes herdados da Domo).
-  const PAPEL_PERFIL = { admin: 'direcao', comprador: 'escritorio', solicitante: 'obra' };
 
   let entrando = false;
   const entrar = async () => {
@@ -505,23 +743,10 @@ function telaEntrar() {
     entrando = true;
     document.getElementById('btnEntrar').disabled = true;
     try {
-      if(S.fila.length && S.usuarioId && usuario !== S.usuarioId)throw new Error('Há alterações pendentes de outro usuário neste aparelho. Entre com o usuário anterior para sincronizar primeiro.');
+      if (S.fila.length && S.usuarioId && usuario !== S.usuarioId) throw new Error(AVISO_FILA_OUTRO);
       exigirAbaEscrita();
       const r = await AUTH.login(usuario, senha);
-      invalidarSessaoDados();
-      if(S.usuarioId && (r.usuario||usuario)!==S.usuarioId){await limparCacheLocal();S.reg=regVazio();S.cfg=null;S.ultimoPull=0;}
-      S.quem = r.nome || usuario;
-      S.usuarioId = r.usuario || usuario;
-      S.acessoProprio = true;
-      S.perfil = PAPEL_PERFIL[r.papel] || 'obra';
-      // A restrição vale imediatamente, mesmo se a consulta seguinte falhar.
-      S.reg = registrosVisiveisLocais(S.reg);
-      S.cfg = cfgVisivelLocal(S.cfg);
-      await gravarCache();
-      localStorage.setItem(K.quem, S.quem);
-      localStorage.setItem(K.perfil, S.perfil);
-      localStorage.setItem(K.usuario, S.usuarioId);
-      if (r.trocarSenha) setTimeout(() => toast('Sua senha é temporária. Troque em Configurações.', 'ruim'), 1200);
+      await aplicarSessao(r, usuario);
       await puxar();
       render();
     } catch (e) {
@@ -531,8 +756,74 @@ function telaEntrar() {
       if (b) b.disabled = false;
     }
   };
+  const entrarComGoogle = async (credential) => {
+    if (entrando) return;
+    entrando = true;
+    const erro = document.getElementById('erroEntrar');
+    if (erro) erro.innerHTML = '<div class="aviso info">Conferindo…</div>';
+    try {
+      const resp = await fetch(URL_ENTRADA_GOOGLE, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'entrarGoogle', idToken: credential }),
+      });
+      let body = null;
+      try { body = await resp.json(); } catch { body = null; }
+      const badge = body && body.crachas && body.crachas.compras;
+      const token = badge && badge.token;
+      if (!resp.ok || !token) {
+        const msg = (body && body.erro) || (resp.ok ? AVISO_SEM_ACESSO : 'Não consegui entrar com o Google.');
+        if (erro) erro.innerHTML = '<div class="aviso ruim">' + esc(msg) + '</div>';
+        const box = document.getElementById('loginSenha');
+        const abrirBtn = document.getElementById('abrirSenha');
+        if (box) box.hidden = false;
+        if (abrirBtn) abrirBtn.setAttribute('aria-expanded', 'true');
+        entrando = false;
+        return;
+      }
+      const c = await concluirCrachaGoogle(token, {
+        usuario: body.usuario, nome: body.nome, papel: badge.papel, trocarSenha: body.trocarSenha,
+      });
+      if (!c.ok) {
+        if (erro) erro.innerHTML = '<div class="aviso ruim">' + esc(c.erro || 'Não consegui entrar com o Google.') + '</div>';
+        const box = document.getElementById('loginSenha');
+        const abrirBtn = document.getElementById('abrirSenha');
+        if (box) box.hidden = false;
+        if (abrirBtn) abrirBtn.setAttribute('aria-expanded', 'true');
+        entrando = false;
+        return;
+      }
+      try { localStorage.removeItem('impresilk_google_sem_auto'); } catch { /* a próxima visita tenta de novo */ }
+      await puxar();
+      render();
+    } catch (e) {
+      if (erro) erro.innerHTML = '<div class="aviso ruim">' + esc(e.message === 'Failed to fetch' ? 'Sem internet para entrar com o Google.' : e.message) + '</div>';
+      const box = document.getElementById('loginSenha');
+      const abrirBtn = document.getElementById('abrirSenha');
+      if (box) box.hidden = false;
+      if (abrirBtn) abrirBtn.setAttribute('aria-expanded', 'true');
+      entrando = false;
+    }
+  };
   document.getElementById('btnEntrar').addEventListener('click', entrar);
   app.querySelectorAll('input').forEach((i) => i.addEventListener('keydown', (e) => { if (e.key === 'Enter') entrar(); }));
+  const abrir = document.getElementById('abrirSenha');
+  if (abrir) abrir.addEventListener('click', () => {
+    const box = document.getElementById('loginSenha');
+    const vaiAbrir = !!(box && box.hidden);
+    if (box) box.hidden = !vaiAbrir;
+    abrir.setAttribute('aria-expanded', vaiAbrir ? 'true' : 'false');
+    if (vaiAbrir) document.getElementById('usuario')?.focus();
+  });
+  if (mostraGoogle && typeof EntradaGoogle.clientId === 'function') {
+    EntradaGoogle.clientId().then((id) => {
+      if (!document.getElementById('blocoGoogle')) return;
+      if (!id) { abrirSenhaComAviso(AVISO_SEM_BOTAO, true); return; }
+      pintarBotaoGoogle(id, entrarComGoogle);
+    }).catch(() => abrirSenhaComAviso(AVISO_SEM_BOTAO, true));
+  } else if (mostraGoogle) {
+    abrirSenhaComAviso(AVISO_SEM_BOTAO, true);
+  }
 }
 
 /* ── Painel inicial ────────────────────────────────────────────────────────── */
@@ -1589,6 +1880,7 @@ async function iniciarCompras(){
   if (PUBLICAS.includes(rotaAtual().tela)) { render(); return; }
   await iniciarControleAbas();
   await lerCache();
+  if (!AUTH.temCracha()) await tentarEntradaGoogle();
   render();
   if (AUTH.temCracha()) puxar();
 }

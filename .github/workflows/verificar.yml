@@ -83,3 +83,4 @@ jobs:
           node tests/quadro-e-indicadores.mjs
           node tests/solicitacao-publica-envio.mjs
           node tests/recuperacao-backup.mjs
+          node tests/entrada-google.mjs
