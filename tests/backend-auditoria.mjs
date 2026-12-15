@@ -179,7 +179,27 @@ await test('unidades incompatíveis não baixam saldo da solicitação',()=>{
   assert.equal(h.ctx.saldoSolicitacao(sc,[order])[0].saldo,2);assert.equal(h.ctx.situacaoSolicitacao(sc,[order],[]),'em_compra');
   order.itens[0].unid=' M² ';assert.equal(h.ctx.saldoSolicitacao(sc,[order])[0].saldo,0);
 });
-console.log(`${count} verificações passaram; ${failures} falharam`);
-if(failures)process.exitCode=1;
 
 export { servidor, oc, cot, obra, access };
+
+await test('snapshot condicional respeita acesso e detecta alterações e exclusões sem depender do relógio',async()=>{
+ const h=servidor(nucleo,{'oc/o1':oc,'cot/x':{id:'x'}},'obra');
+ const ler=h.ctx.lerTudo,pedidos=[];h.ctx.lerTudo=async(cols,all)=>{pedidos.push(cols||all);return ler(cols,all)};
+ const consulta=async s=>(await h.call({action:'snapshot',condicional:true,selo:s})).json();
+ const vazio=await(await h.call({action:'snapshot',colecoes:['cot']})).json();
+ assert.deepEqual(vazio.registros,[]);assert.equal(pedidos.length,0);
+ const base=await consulta();
+ assert.match(base.selo,/^[0-9a-f]{64}$/);assert.equal(base.registros.length,1);
+ assert.equal(base.registros[0].total,undefined);assert.ok(!pedidos[0].includes('cot'));
+ h.records.get('oc/o1').total=99;
+ const igual=await consulta(base.selo);
+ assert.equal(igual.semMudanca,true);assert.equal(igual.registros,undefined);
+ h.records.get('oc/o1').observacao='teste';
+ const outra=await consulta(base.selo);
+ assert.notEqual(outra.selo,base.selo);assert.equal(outra.registros[0].observacao,'teste');
+ h.records.delete('oc/o1');assert.deepEqual((await consulta(outra.selo)).registros,[]);
+ const antiga=await(await h.call({action:'snapshot'})).json();assert.ok(Array.isArray(antiga.registros));assert.equal(antiga.selo,undefined);
+});
+
+console.log(`${count} verificações passaram; ${failures} falharam`);
+if(failures)process.exitCode=1;

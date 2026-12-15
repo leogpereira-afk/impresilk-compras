@@ -1878,8 +1878,8 @@ async function telaVerPublico(args) {
 /* ── Partida ───────────────────────────────────────────────────────────────── */
 async function iniciarCompras(){
   if (PUBLICAS.includes(rotaAtual().tela)) { render(); return; }
-  await iniciarControleAbas();
-  await lerCache();
+  // A aba de edição já recuperou a cópia e a fila ao assumir o controle.
+  if (!await iniciarControleAbas()) await lerCache();
   if (!AUTH.temCracha()) await tentarEntradaGoogle();
   render();
   if (AUTH.temCracha()) puxar();

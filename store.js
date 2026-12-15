@@ -111,8 +111,12 @@ async function iniciarControleAbas() {
       // obrigatório ANTES de liberar qualquer nova escrita ou confirmação.
       try {
         S.reg = regVazio(); S.cfg = null; S.fila = [];
-        await lerCache();
-        S.abaEscrita = true; S.avisoAba = '';
+        const atualizouFila = await lerCache();
+        S.abaEscrita = true;
+        if (atualizouFila) {
+          try { localStorage.setItem(K.fila, JSON.stringify(S.fila)); } catch { /* segue na memória */ }
+        }
+        S.avisoAba = '';
         resolve(true);
       } catch (e) {
         S.avisoAba = 'Não foi possível recuperar a fila deste aparelho. Recarregue antes de editar.';
@@ -141,6 +145,7 @@ function sessaoDadosAtual(s) {
 function erroSessaoAlterada() { return Object.assign(new Error('Operação encerrada porque a sessão mudou.'), {canceladoPorSessao:true}); }
 function invalidarSessaoDados() {
   _geracaoSessao++;
+  _seloCopia = null;
   for (const ctrl of _requisicoesPrivadas) ctrl.abort();
   _requisicoesPrivadas.clear();
   _subindo = null; _puxando = null; S.sincronizando = false;
@@ -187,6 +192,7 @@ const apiArq = (action, dados = {}, opts = {}) => api(action, dados, Object.assi
 
 /* ── Cache local ───────────────────────────────────────────────────────────── */
 async function lerCache() {
+  _seloCopia = null;
   try {
     const c = await lerSnapshotLocal();
     if (c && c.reg) { S.reg = Object.assign(S.reg, c.reg); S.cfg = c.cfg || null; S.ultimoPull = c.em || 0; }
@@ -208,6 +214,7 @@ async function lerCache() {
   S.cfg = cfgVisivelLocal(S.cfg);
   // Se o cache tiver se perdido, recuperar o trabalho ainda não confirmado.
   reconstituirFilaLocal();
+  return faltando;
 }
 function reconstituirFilaLocal() {
   for (const f of S.fila) {
@@ -264,6 +271,7 @@ async function lerSnapshotLocal() {
   return c;
 }
 function gravarCache() {
+  _seloCopia = null;
   // Clonar agora: uma gravação posterior nunca deve trocar o conteúdo desta.
   _cacheVersao = Math.max(Date.now(), _cacheVersao + 1);
   if (!abaPodeEscrever()) return Promise.resolve();
@@ -291,6 +299,7 @@ function gravarCache() {
 }
 async function limparCacheLocal() {
   exigirAbaEscrita();
+  _seloCopia = null;
   // Mesmo se o IndexedDB estiver temporariamente indisponível para apagar,
   // a cópia antiga não pode ressurgir no próximo login/reload.
   _cacheVersao = Math.max(Date.now(), _cacheVersao + 1);
@@ -463,6 +472,14 @@ function assinaturaDados() {
 }
 
 /* ── Puxar do servidor ─────────────────────────────────────────────────────── */
+// Só a aba de edição pode reutilizar a última cópia confirmada nesta sessão.
+// A aba de consulta precisa ler também os itens alterados na outra aba.
+let _seloCopia = null;
+function seloParaConsulta() {
+  if (!_seloCopia || !sessaoDadosAtual(_seloCopia.sessao) || !abaPodeEscrever() ||
+      S.fila.length || _subindo || S.erroCache || !S.cacheDisponivel) return null;
+  return _seloCopia.selo;
+}
 let _puxando = null;
 async function puxar() {
   if (typeof PUBLICAS !== 'undefined' && typeof rotaAtual === 'function' && PUBLICAS.includes(rotaAtual().tela)) return;
@@ -474,8 +491,23 @@ async function puxar() {
   try {
     await subirFila();
     if (!sessaoDadosAtual(sessao)) return;
-    const r = await api('snapshot');
+    const selo = seloParaConsulta();
+    let r = await api('snapshot', {condicional: abaPodeEscrever(), selo});
     if (!sessaoDadosAtual(sessao)) return;
+    if (r?.semMudanca === true) {
+      if (r.ok && selo && r.selo === selo && seloParaConsulta() === selo) {
+        registrarLeitura();
+        S.erroSync = '';
+        // Uma consulta anterior pode ter chegado durante a edição de um formulário.
+        if (S.assinaturaPendente) document.dispatchEvent(new CustomEvent('domo:dados'));
+        return;
+      }
+      // Edição local durante a viagem ou confirmação inválida. Não confundir
+      // uma resposta curta com base vazia. Pedir a lista completa e conciliar.
+      r = await api('snapshot');
+      if (!sessaoDadosAtual(sessao)) return;
+    }
+    if (!Array.isArray(r?.registros)) throw Error('Consulta incompleta. A cópia local foi preservada.');
     if (!abaPodeEscrever()) {
       // A fila pode ter sido confirmada/editada pela aba principal enquanto
       // esta consultava o servidor; não manter sua cópia velha indefinidamente.
@@ -496,6 +528,7 @@ async function puxar() {
       const t = o.atualizadoEm || o.criadoEm;
       return t && (Date.now() - new Date(t).getTime()) < GRACA_MS;
     };
+    let manteveLocal = false;
     const naFila = new Set(S.fila.map((f) => f.colecao + '|' + f.registro.id));
     for (const col of Object.keys(novo)) {
       const vindos = new Set(novo[col].map((x) => x.id));
@@ -510,6 +543,7 @@ async function puxar() {
           novo[col] = novo[col].filter((x) => x.id !== local.id);
           novo[col].push({...local, _pendente:true});
         } else if (!vindos.has(local.id) && recente(local)) {
+          manteveLocal = true;
           novo[col].push(local);
         }
       }
@@ -530,12 +564,15 @@ async function puxar() {
         if (S.quem) localStorage.setItem(K.quem, S.quem);
       } catch { /* modo privado: segue sem lembrar */ }
     }
-    S.ultimoPull = Date.now();
+    registrarLeitura();
     S.erroSync = S.fila.some(f => f.erro) ? 'Há alterações recusadas; conteúdo preservado neste aparelho.' : '';
     gravarCache();
+    if (!manteveLocal && !S.fila.length && abaPodeEscrever() && /^[0-9a-f]{64}$/.test(r.selo || '')) {
+      _seloCopia = {selo: r.selo, sessao: capturarSessaoDados()};
+    }
     // Só avisa a tela quando algo REALMENTE mudou. Antes, o sync de 90s
     // redesenhava a página do nada e jogava a rolagem pro topo no meio da leitura.
-    const assinatura = assinaturaDados();
+    const assinatura = _seloCopia?.selo || assinaturaDados();
     if (assinatura !== S.assinatura) {
       // A assinatura só é dada por consumida quando a tela REALMENTE redesenhar
       // (o app.js confirma). Com modal aberto o redesenho é adiado, e sem isso
@@ -631,4 +668,15 @@ window.addEventListener('offline', () => { S.online = false; document.dispatchEv
 document.addEventListener('visibilitychange', () => {
   if (!document.hidden && Date.now() - S.ultimoPull > 45000) puxar();
 });
-setInterval(() => { if (!document.hidden) puxar(); }, 90000);
+// Uma confirmação no retorno à aba ou em ação manual reinicia o intervalo.
+// Uma falha conserva o próximo disparo. Fila e sincronização explícita não
+// esperam o temporizador.
+function verificarPeriodicamente() {
+  if (!document.hidden) puxar();
+}
+let _timerConsulta = setInterval(verificarPeriodicamente, 90000);
+function registrarLeitura() {
+  S.ultimoPull = Date.now();
+  if (_timerConsulta != null) clearInterval(_timerConsulta);
+  _timerConsulta = setInterval(verificarPeriodicamente, 90000);
+}

@@ -1113,16 +1113,30 @@ Deno.serve(async (req) => {
 
       // Tudo que o painel precisa numa requisição só.
       case "snapshot": {
-        const todos = await lerTudo(body.colecoes || null, NOMES_COLECOES);
+        // Aplicar a mesma política antes da consulta e de novo nos registros.
+        // Uma seleção inteiramente negada não pode virar "todas" em lerTudo.
+        const alvo = Array.isArray(body.colecoes) && body.colecoes.length
+          ? NOMES_COLECOES.filter(c => body.colecoes.includes(c)) : NOMES_COLECOES;
+        const permitidas = filtrarLeitura(quem, alvo.map(_col => ({ _col }))).map(r => r._col);
+        const todos = permitidas.length ? await lerTudo(permitidas, NOMES_COLECOES) : [];
         // O celular do solicitante não leva preço nem contrato para casa: o cache fica
         // em texto no aparelho e sobrevive ao desligamento do acesso.
         const registros = filtrarLeitura(quem, todos);
         const cfgSaida = cfgSemSegredo(cfg);
         if (perfilDe(quem) !== "direcao") cfgSaida.usuarios = [];
-        return json({
-          ok: true, cfg: cfgSaida, registros, em: agora(),
-          eu: { id: quem!.id, nome: quem!.nome, perfil: quem!.perfil, proprio: quem!.proprio },
-        });
+        const eu = { id: quem!.id, nome: quem!.nome, perfil: quem!.perfil, proprio: quem!.proprio };
+        const dados = {cfg: cfgSaida, registros, eu};
+        // A revisão da meta é uma dica e pode faltar. Comparar a resposta
+        // autorizada inteira, inclusive perfil, preços mascarados e exclusões.
+        // O selo não é credencial e nunca dispensa a autorização acima.
+        if (body.condicional === true && !body.colecoes) {
+          const bytes = new TextEncoder().encode(JSON.stringify(dados));
+          const hash = await crypto.subtle.digest("SHA-256", bytes);
+          const selo = Array.from(new Uint8Array(hash), n => n.toString(16).padStart(2, "0")).join("");
+          if (selo === body.selo) return json({ok:true, semMudanca:true, selo, em:agora()});
+          return json({ok:true, ...dados, selo, em:agora()});
+        }
+        return json({ok:true, ...dados, em:agora()});
       }
 
       // Recusa item a item, NUNCA o pacote inteiro: quem recebe manda o

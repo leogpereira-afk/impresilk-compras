@@ -291,7 +291,7 @@ await test('a página, o cache e o texto da entrada estão ligados', () => {
   const app = readFileSync('app.js', 'utf8');
   assert.match(html, /src="entrada-google\.js"/);
   assert.match(sw, /entrada-google\.js/);
-  assert.match(sw, /compras-shell-v34/);
+  assert.match(sw, /compras-shell-v35/);
   assert.match(app, /EntradaGoogle\.entrarSistema\('compras', 'compras_cracha'\)/);
   assert.match(app, /EntradaGoogle\.aoSair\(\)/);
   assert.match(app, /Não tem Google\? Entrar com usuário e senha/);

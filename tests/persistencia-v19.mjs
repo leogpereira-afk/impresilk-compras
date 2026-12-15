@@ -7,11 +7,12 @@ let passed=0,failed=0;
 async function test(name,fn){try{await fn();passed++;console.log('✓ '+name)}catch(e){failed++;console.error('✗ '+name+': '+e.message)}}
 function lockManager(){let owner=null;return {forTab(id){return {request:async(name,opts,fn)=>{if(owner)return fn(null);owner=id;return fn({name})}}},close(id){if(owner===id)owner=null}}}
 function env(opts={}){
+ const intervalos=new Map();let seqIntervalo=0;
  const data=opts.data||new Map(),db=opts.db||{snapshot:null},events=[],timers=[],els=new Map(),listeners={};
  const node=id=>{if(!els.has(id))els.set(id,{value:'',innerHTML:'',dataset:{},listeners:{},addEventListener(t,f){this.listeners[t]=f;},querySelectorAll(){return []}});return els.get(id)};
  const c=vm.createContext({console:{...console,warn(){},error(){}},navigator:{onLine:false,...opts.navigator},location:{hash:'#/painel'},TELAS:{},TOKEN:'fixture',API:'https://fixture.invalid',API_ARQ:'https://fixture.invalid/acervo',
  document:{dispatchEvent(e){events.push(e)},addEventListener(){},getElementById:id=>els.get(id)||null},window:{addEventListener(t,f){(listeners[t]||=[]).push(f)}},
- CustomEvent:class {constructor(type,o={}){this.type=type;this.detail=o.detail}},AbortController,setTimeout(fn){timers.push(fn);return timers.length},clearTimeout(){},setInterval(){},TextEncoder,crypto,
+ CustomEvent:class {constructor(type,o={}){this.type=type;this.detail=o.detail}},AbortController,setTimeout(fn){timers.push(fn);return timers.length},clearTimeout(){},setInterval(fn,ms){intervalos.set(++seqIntervalo,{fn,ms});return seqIntervalo},clearInterval(id){intervalos.delete(id)},TextEncoder,crypto,
  toast(message){events.push({toast:message})},esc:x=>String(x||''),confirmar:async()=>true,AUTH:{temCracha:()=>!c.loggedOut,cracha:()=>c.loggedOut?'':c.token||'old-token',esquecer(){c.loggedOut=true},login:async()=>{c.loggedOut=false;c.token='new-token';return {usuario:'leo',nome:'Léo',papel:'solicitante'}}},
  sessionStorage:{length:0,key(){},removeItem(){}},localStorage:{getItem:k=>data.get(k)||null,setItem:(k,v)=>data.set(k,v),removeItem:k=>data.delete(k)}});
  vm.runInContext(readFileSync('store.js','utf8'),c);
@@ -19,7 +20,7 @@ function env(opts={}){
  const run=s=>vm.runInContext(s,c);
  const app=()=>{vm.runInContext(readFileSync('app.js','utf8').replace(/^iniciarCompras\(\)\.catch\(.*\);$/m,''),c);c.render=()=>{};c.permitirSaidaEdicao=async()=>true};
  const start=async()=>{if(c.iniciarControleAbas)await c.iniciarControleAbas();await c.lerCache()};
- return {c,data,db,events,timers,listeners,run,node,app,start,flush:()=>run('_cacheEscrita')};
+ return {c,data,db,events,timers,intervalos,listeners,run,node,app,start,flush:()=>run('_cacheEscrita')};
 }
 const sharedData=()=>new Map([['compras_usuario','leo'],['compras_perfil','direcao']]);
 function twoTabs(){const data=sharedData(),db={snapshot:null},locks=lockManager();return {locks,a:env({data,db,navigator:{locks:locks.forTab('a')}}),b:env({data,db,navigator:{locks:locks.forTab('b')}})}}
@@ -99,5 +100,69 @@ await test('edição após recebimento pendente não herda intenção de recebim
 
 await test('exceção síncrona do navegador ao pedir lock vira aviso recuperável',async()=>{
  const h=env({navigator:{locks:{request(){throw new Error('SecurityError')}}}});assert.equal(await h.c.iniciarControleAbas(),false);assert.match(h.run('S.avisoAba'),/navegador|segura/i);
+});
+
+await test('abertura com lock lê o aparelho uma vez e persiste sequência legada',async()=>{
+ const {a,b}=twoTabs();
+ a.data.set('compras_fila_v1',JSON.stringify([{colecao:'sc',registro:{id:'x'}}]));
+ for(const aba of [a,b]){
+  aba.app();
+  let n=0;const ler=aba.c.lerCache;
+  aba.c.lerCache=async()=>{n++;return ler()};
+  await aba.c.iniciarCompras();
+  assert.equal(n,1);
+  assert.equal(aba.run('S.reg.sc[0].id'),'x');
+ }
+ assert.equal(JSON.parse(a.data.get('compras_fila_v1'))[0].seq,1);
+});
+const selo='a'.repeat(64);
+const snapshotTeste={ok:true,selo,registros:[{_col:'sc',id:'x',nome:'Registro'}],cfg:{},eu:{id:'leo',perfil:'direcao',proprio:true}};
+await test('confirmação sem mudança evita regravar a cópia e é esquecida ao sair',async()=>{
+ const {a}=twoTabs();await a.start();a.c.navigator.onLine=true;
+ let gravacoes=0;const guardar=a.c.cacheDB;a.c.cacheDB=async(k,v)=>{if(k==='put')gravacoes++;return guardar(k,v)};
+ const pedidos=[];
+ a.c.api=async(_,body={})=>{pedidos.push(body);return body.selo?{ok:true,semMudanca:true,selo}:clone(snapshotTeste)};
+ await a.c.puxar();await a.flush();await a.c.puxar();await a.flush();
+ assert.equal(pedidos[1].selo,selo);assert.equal(gravacoes,1);assert.equal(a.run('S.reg.sc[0].id'),'x');
+ a.c.invalidarSessaoDados();await a.c.puxar();assert.ok(!pedidos[2].selo);
+});
+await test('registro recente ausente do servidor impede reutilizar a resposta além do prazo de tolerância',async()=>{
+ const {a}=twoTabs();await a.start();a.c.navigator.onLine=true;
+ const pedidos=[];a.c.api=async(_,b={})=>{pedidos.push(b);return clone(snapshotTeste)};
+ a.run("S.reg.sc.push({id:'local',criadoEm:new Date().toISOString()})");
+ await a.c.puxar();await a.flush();assert.equal(a.run('S.reg.sc.length'),2);
+ a.run("S.reg.sc.find(r=>r.id==='local').criadoEm='2000-01-01'");await a.c.puxar();
+ assert.ok(!pedidos[1].selo);assert.equal(a.run('S.reg.sc.length'),1);
+});
+await test('ao editar durante confirmação leve, a fila é preservada e a base é solicitada inteira',async()=>{
+ const {a}=twoTabs();await a.start();a.c.navigator.onLine=true;let n=0;
+ a.c.api=async(_,body={})=>{
+  n++;if(n===2){
+   a.run("salvar('sc',{id:'x',nome:'Edição'},{semSubir:true})");
+   return {ok:true,semMudanca:true,selo};
+  }
+  return clone(snapshotTeste);
+ };
+ await a.c.puxar();await a.flush();await a.c.puxar();await a.flush();
+ assert.equal(n,3);assert.equal(a.run('S.fila.length'),1);assert.equal(a.run('S.reg.sc[0].nome'),'Edição');
+});
+
+await test('uma confirmação reinicia a espera de 90 segundos sem juntar temporizadores',async()=>{
+ const {a}=twoTabs();await a.start();a.c.navigator.onLine=true;
+ a.c.api=async()=>clone(snapshotTeste);
+ const anterior=[...a.intervalos.keys()][0];await a.c.puxar();
+ assert.ok(!a.intervalos.has(anterior));assert.equal(a.intervalos.size,1);
+ const [id]=a.intervalos.keys();assert.equal(a.intervalos.get(id).ms,90000);
+ a.c.api=async()=>{throw Error('sem rede')};await a.c.puxar();
+ assert.equal(a.intervalos.size,1);assert.ok(a.intervalos.has(id));
+});
+await test('atualização adiada por formulário volta a ser avisada mesmo sem nova mudança',async()=>{
+ const {a}=twoTabs();await a.start();a.c.navigator.onLine=true;
+ a.c.api=async(_,b)=>b?.selo?{ok:true,selo,semMudanca:true}:clone(snapshotTeste);
+ const n=()=>a.events.filter(x=>x.type==='domo:dados').length;
+ await a.c.puxar();await a.flush();assert.equal(n(),1);
+ await a.c.puxar();assert.equal(n(),2);
+ a.run('S.assinatura=S.assinaturaPendente; S.assinaturaPendente=null');
+ await a.c.puxar();assert.equal(n(),2);
 });
 console.log(`${passed} verificações v19 passaram; ${failed} falharam`);if(failed)process.exitCode=1;

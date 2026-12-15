@@ -73,11 +73,13 @@ jobs:
           node tests/solicitacao-publica-envio.mjs
           node tests/recuperacao-backup.mjs
           node tests/entrada-google.mjs
+          node tests/cache-aplicativo.mjs
       - name: Separar arquivos públicos
         run: |
           mkdir _site
           cp index.html *.js *.css favicon.svg manifest.webmanifest _site/
           cp -R icons libs _site/
+          node scripts/preparar-cache.mjs
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:
