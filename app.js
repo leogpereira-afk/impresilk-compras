@@ -279,7 +279,7 @@ async function sincronizarAgora() {
     }
     const tentativa = S.fila.map(f=>{const n={...f};delete n.erro;return n;});
     if(gravarFila(tentativa))S.fila=tentativa;
-    await subirFila();
+    // puxar() já tenta enviar a fila antes de consultar o servidor.
     await puxar();
     if (S.erroSync) throw new Error(S.erroSync);
     toast(pendAntes && !S.fila.length ? pendAntes + ' item(ns) enviado(s) · tudo em dia'

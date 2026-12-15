@@ -76,7 +76,8 @@ TELAS.materiais=function(el,args){
     (hist.length?'<details class="cartao produto-historico"><summary>↶ Materiais que já apareceram nas compras · '+hist.length+' descrições</summary><p class="legenda">Descrições originais para consulta. Nomes parecidos permanecem separados até você confirmar a especificação.</p>'+hist.map((x,i)=>'<div class="produto-salvo" data-rede-texto="'+esc(x.nome)+'"><div><b>'+esc(x.nome)+'</b><small>'+esc(x.unidade)+' · <a href="#/'+x.rota+'/'+esc(x.id)+'">'+esc(x.codigo||'Ver origem')+'</a></small></div><button class="btn pequeno" data-historico-produto="'+i+'">Usar descrição</button></div>').join('')+'</details>':'')+'<p id="redeSemBusca" class="aviso atencao" hidden>Nenhum modelo ou produto encontrado. Você também pode criar um material livre.</p>';
   document.getElementById('novoMat').onclick=()=>editarMaterial(null);ligarBibliotecaProdutos(el);ligarBuscaRede(el);el.querySelectorAll('[data-historico-produto]').forEach(b=>b.onclick=()=>{const h=hist[Number(b.dataset.historicoProduto)];editarMaterial(null,{nome:h.nome,unidade:h.unidade});});
 };
-function ligarBuscaRede(el) {
+function ligarBuscaRede(el, diretorio) {
+  if (diretorio) return ligarDiretorio(el, diretorio);
   const busca = el.querySelector('#buscaRede');
   if (!busca) return;
   const linhas = [...el.querySelectorAll('[data-rede-texto]')];
@@ -99,8 +100,115 @@ function ligarBuscaRede(el) {
   aplicar();
 }
 
-function htmlDiretorioFornecedores(fs) {
-  const ordenados = ordenarFornecedores(fs);
+const FORNECEDORES_POR_PAGINA = 40;
+
+function controlesFornecedores(rotulo) {
+  return '<nav class="forn-paginacao" aria-label="' + esc(rotulo) + '" hidden>' +
+    '<button type="button" class="btn pequeno" data-voltar>Anterior</button>' +
+    '<label>Página <select data-pagina></select> <span data-total></span></label>' +
+    '<button type="button" class="btn pequeno" data-avancar>Próxima</button></nav>';
+}
+
+// Os controles são estáveis para preservar o foco. Só o trecho visível da
+// lista é substituído ao mudar de página ou pesquisar em toda a base.
+function paginarFornecedores(el, dados, mostrar) {
+  const barras = [...el.querySelectorAll('.forn-paginacao')];
+  let pagina = 0, paginas = 0;
+  function ir(destino, inicial = false) {
+    paginas = Math.ceil(dados.length / FORNECEDORES_POR_PAGINA);
+    pagina = Math.max(0, Math.min(destino, paginas - 1));
+    const inicio = pagina * FORNECEDORES_POR_PAGINA;
+    for (const barra of barras) {
+      barra.hidden = paginas <= 1;
+      const seletor = barra.querySelector('[data-pagina]');
+      if (seletor.options.length !== paginas) {
+        seletor.innerHTML = Array.from({length:paginas}, (_,i) => '<option>' + (i + 1) + '</option>').join('');
+      }
+      seletor.selectedIndex = pagina;
+      barra.querySelector('[data-total]').textContent = 'de ' + paginas;
+      barra.querySelector('[data-voltar]').disabled = !pagina;
+      barra.querySelector('[data-avancar]').disabled = pagina + 1 >= paginas;
+    }
+    if (!inicial) mostrar(dados.slice(inicio, inicio + FORNECEDORES_POR_PAGINA), inicio, dados.length);
+  }
+  for (const [indice, barra] of barras.entries()) {
+    const navegar = destino => {
+      ir(destino);
+      if (indice) {
+        barras[0].scrollIntoView?.({block:'center'});
+        barras[0].querySelector('[data-pagina]').focus({preventScroll:true});
+      }
+    };
+    barra.querySelector('[data-voltar]').onclick = () => navegar(pagina - 1);
+    barra.querySelector('[data-avancar]').onclick = () => navegar(pagina + 1);
+    barra.querySelector('[data-pagina]').onchange = e => navegar(e.target.selectedIndex);
+  }
+  ir(0, true);
+  return novos => { dados = novos; ir(0); };
+}
+
+function prepararDiretorioFornecedores(fs) {
+  // Um índice por tela em vez de ordenar todas as ofertas e catálogos para
+  // cada fornecedor. A busca continua incluindo produtos fora da página.
+  const ofertasPorId = new Map(), catalogosPorId = new Map();
+  const produtos = new Map((S.reg.mat || []).map(m => [m.id, m.nome]));
+  for (const oferta of redeAtivos('oferta')) {
+    if (!ofertasPorId.has(oferta.fornecedorId)) ofertasPorId.set(oferta.fornecedorId, []);
+    ofertasPorId.get(oferta.fornecedorId).push(oferta);
+  }
+  for (const p of lista('proj')) catalogosPorId.set(p.fornecedorId, (catalogosPorId.get(p.fornecedorId) || 0) + 1);
+  return ordenarFornecedores(fs).map(f => {
+    const ofertas = ofertasPorId.get(f.id) || [];
+    const materiais = [...new Set(ofertas.map(o => produtos.get(o.materialId) || o.nomeFornecedor))];
+    const pesquisa = [f.nome, f.categorias, f.contato, f.cnpj, ...materiais,
+      ...ofertas.map(o => [o.nomeFornecedor, o.codigo].filter(Boolean).join(' '))].filter(Boolean).join(' ');
+    return { f, materiais, pesquisa, ofertas:ofertas.length, catalogos:catalogosPorId.get(f.id) || 0 };
+  });
+}
+
+function ligarDiretorio(el, diretorio) {
+  const termos = diretorio.map(item => chaveNome(item.pesquisa));
+  const secao = el.querySelector('.forn-diretorio');
+  const busca = secao.querySelector('#buscaRede');
+  const limpar = secao.querySelector('#limparBuscaForn');
+  const contagem = secao.querySelector('#fornContagem');
+  const filtrar = paginarFornecedores(secao, diretorio, (pagina, inicio, total) => {
+    secao.querySelector('.forn-lista').innerHTML = pagina.map(linhaDiretorioFornecedor).join('');
+    secao.querySelector('#redeSemBusca').hidden = total > 0 || !busca.value;
+    contagem.textContent = total + ' de ' + diretorio.length + ' fornecedores' +
+      (total > pagina.length ? ' · ' + (inicio + 1) + ' a ' + (inicio + pagina.length) : '');
+  });
+  busca.oninput = () => {
+    const consulta = chaveNome(busca.value);
+    filtrar(consulta ? diretorio.filter((_item, i) => termos[i].includes(consulta)) : diretorio);
+    limpar.hidden = !busca.value;
+  };
+  limpar.onclick = () => { busca.value = ''; busca.oninput(); busca.focus(); };
+}
+
+function linhaDiretorioFornecedor({ f, materiais, pesquisa, ofertas, catalogos }) {
+  const contato = [f.contato, f.telefone ? fmt.telefone(f.telefone) : ''].filter(Boolean).join(' · ');
+  const inicial = Array.from(String(f.nome || '').trim())[0] || 'F';
+  return '<a class="forn-linha" href="#/fornecedores/' + esc(f.id) + '" data-rede-texto="' + esc(pesquisa) + '">' +
+    '<div class="forn-identidade"><span class="forn-inicial" aria-hidden="true">' + esc(inicial.toLocaleUpperCase('pt-BR')) + '</span><div>' +
+      '<h3>' + esc(f.nome || 'Fornecedor sem nome') + '</h3>' +
+      '<span class="etiqueta forn-vinculo">' + (fornecedorMubiAtivo(f) ? 'Disponível para compra' :
+        String(f.origemMubi || '').trim() ? 'Inativo no ERP' : 'Sem vínculo com ERP') + '</span>' +
+      (contato ? '<p>' + esc(contato) + '</p>' : '<p>Contato não informado</p>') +
+    '</div></div>' +
+    '<div class="forn-produtos"><span class="forn-rotulo">O que fornece</span>' +
+      '<p>' + esc(f.categorias || (materiais.length ? materiais.join(' · ') : 'Produtos ainda não descritos')) + '</p>' +
+      (f.categorias && materiais.length ? '<small>' + esc(materiais.slice(0,3).join(' · ')) + (materiais.length > 3 ? ' + ' + (materiais.length - 3) : '') + '</small>' : '') +
+    '</div>' +
+    '<div class="forn-acervo"><div>' +
+      '<span' + (!ofertas ? ' class="forn-pendente"' : '') + '>📦 ' + (ofertas ? ofertas + ' ' + (ofertas === 1 ? 'material' : 'materiais') : 'Sem material vinculado') + '</span>' +
+      '<span' + (!catalogos ? ' class="forn-pendente"' : '') + '>📚 ' + (catalogos ? catalogos + ' ' + (catalogos === 1 ? 'catálogo' : 'catálogos') : 'Sem catálogo') + '</span>' +
+    '</div><span class="forn-abrir">Abrir ficha <span aria-hidden="true">→</span></span></div>' +
+  '</a>';
+}
+
+function htmlDiretorioFornecedores(fs, itens = prepararDiretorioFornecedores(fs)) {
+  const ordenados = itens.map(item => item.f);
   const disponiveis = ordenados.filter(fornecedorMubiAtivo).length;
   return '<section class="forn-diretorio" aria-label="Diretório de fornecedores">' +
     '<div class="forn-busca"><div><label for="buscaRede">Buscar fornecedor ou produto</label>' +
@@ -111,30 +219,9 @@ function htmlDiretorioFornecedores(fs) {
     '<p class="forn-vinculo-resumo legenda">' + disponiveis + (disponiveis === 1 ? ' disponível' : ' disponíveis') +
       ' para compra no Mubisys. Cadastros sem vínculo servem para consulta; para comprar, importe o fornecedor do ERP em Ferramentas ou busque-o na nova ordem.</p>' +
     (ordenados.length ? '<div class="forn-colunas" aria-hidden="true"><span>Fornecedor</span><span>O que fornece</span><span>Produtos e catálogos</span></div>' : '') +
-    '<div class="forn-lista">' + ordenados.map(f => {
-      const ofertas = ofertasFornecedor(f.id), catalogos = catalogosFornecedor(f.id);
-      const materiais = [...new Set(ofertas.map(o => (achar('mat',o.materialId) || {}).nome || o.nomeFornecedor))];
-      const contato = [f.contato, f.telefone ? fmt.telefone(f.telefone) : ''].filter(Boolean).join(' · ');
-      const inicial = Array.from(String(f.nome || '').trim())[0] || 'F';
-      const pesquisa = [f.nome, f.categorias, f.contato, f.cnpj, ...materiais,
-        ...ofertas.map(o => [o.nomeFornecedor, o.codigo].filter(Boolean).join(' '))].filter(Boolean).join(' ');
-      return '<a class="forn-linha" href="#/fornecedores/' + esc(f.id) + '" data-rede-texto="' + esc(pesquisa) + '">' +
-        '<div class="forn-identidade"><span class="forn-inicial" aria-hidden="true">' + esc(inicial.toLocaleUpperCase('pt-BR')) + '</span><div>' +
-          '<h3>' + esc(f.nome || 'Fornecedor sem nome') + '</h3>' +
-          '<span class="etiqueta forn-vinculo">' + (fornecedorMubiAtivo(f) ? 'Disponível para compra' :
-            String(f.origemMubi || '').trim() ? 'Inativo no ERP' : 'Sem vínculo com ERP') + '</span>' +
-          (contato ? '<p>' + esc(contato) + '</p>' : '<p>Contato não informado</p>') +
-        '</div></div>' +
-        '<div class="forn-produtos"><span class="forn-rotulo">O que fornece</span>' +
-          '<p>' + esc(f.categorias || (materiais.length ? materiais.join(' · ') : 'Produtos ainda não descritos')) + '</p>' +
-          (f.categorias && materiais.length ? '<small>' + esc(materiais.slice(0,3).join(' · ')) + (materiais.length > 3 ? ' + ' + (materiais.length - 3) : '') + '</small>' : '') +
-        '</div>' +
-        '<div class="forn-acervo"><div>' +
-          '<span' + (!ofertas.length ? ' class="forn-pendente"' : '') + '>📦 ' + (ofertas.length ? ofertas.length + ' ' + (ofertas.length === 1 ? 'material' : 'materiais') : 'Sem material vinculado') + '</span>' +
-          '<span' + (!catalogos.length ? ' class="forn-pendente"' : '') + '>📚 ' + (catalogos.length ? catalogos.length + ' ' + (catalogos.length === 1 ? 'catálogo' : 'catálogos') : 'Sem catálogo') + '</span>' +
-        '</div><span class="forn-abrir">Abrir ficha <span aria-hidden="true">→</span></span></div>' +
-      '</a>';
-    }).join('') + '</div>' +
+    controlesFornecedores('Páginas dos fornecedores') +
+    '<div class="forn-lista">' + itens.slice(0, FORNECEDORES_POR_PAGINA).map(linhaDiretorioFornecedor).join('') + '</div>' +
+    controlesFornecedores('Continuar pelos fornecedores') +
     (!ordenados.length ? vazio('🏢','Cadastre seu primeiro fornecedor','Informe o que ele vende e vincule seus materiais e catálogos.') : '') +
     '<div id="redeSemBusca" class="forn-sem-busca" hidden><b>Nenhum fornecedor encontrado.</b><p>Tente outro nome, material ou código de produto.</p></div>' +
   '</section>';

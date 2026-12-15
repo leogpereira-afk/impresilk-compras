@@ -2611,6 +2611,7 @@ TELAS.fornecedores = function (el, args) {
 
   const fs = fornecedoresAtivos();
   const eq = equipe();
+  const diretorio = _abaForn === 'mat' ? prepararDiretorioFornecedores(fs) : null;
 
   cabecalho(_abaForn === 'mat' ? 'Fornecedores' : 'Equipe solicitante',
     _abaForn === 'mat' ? 'Encontre quem fornece o material que você precisa.' : 'Contatos de quem pede material para a empresa.',
@@ -2628,9 +2629,9 @@ TELAS.fornecedores = function (el, args) {
         '<button class="btn" data-abaf="eq">Equipe solicitante (' + eq.length + ')</button>' + ferramentas + '</div>'
         : '<button class="btn" data-abaf="mat">← Voltar aos fornecedores</button>') +
     '</div>' +
-    (_abaForn === 'mat' ? htmlDiretorioFornecedores(fs) +
-      (fs.length ? '<details class="cartao forn-desempenho"><summary>Desempenho e contatos · todos os fornecedores de A a Z</summary>' + htmlFornecedores(fs) + '</details>' : '') : htmlEquipe(eq));
-  ligarBuscaRede(el);
+    (_abaForn === 'mat' ? htmlDiretorioFornecedores(fs, diretorio) +
+      (fs.length ? '<details class="cartao forn-desempenho"><summary>Desempenho e contatos · todos os fornecedores de A a Z</summary></details>' : '') : htmlEquipe(eq));
+  ligarBuscaRede(el, diretorio);
 
   el.querySelectorAll('[data-abaf]').forEach((b) => b.addEventListener('click', () => {
     _abaForn = b.dataset.abaf;
@@ -2648,6 +2649,23 @@ TELAS.fornecedores = function (el, args) {
   if (bm) bm.addEventListener('click', trazerFornecedoresDoMubi);
   const bp = document.getElementById('trazerProdutos');
   if (bp) bp.addEventListener('click', trazerProdutosDoMubi);
+  const painel = el.querySelector('.forn-desempenho');
+  if (painel) painel.addEventListener('toggle', () => {
+    if (!painel.open || painel.querySelector('.forn-notas')) return;
+    const notas = notasDeFornecedores(fs);
+    painel.insertAdjacentHTML('beforeend', controlesFornecedores('Páginas do desempenho') +
+      '<div class="forn-notas"></div>' + controlesFornecedores('Continuar pelo desempenho'));
+    const tabela = painel.querySelector('.forn-notas');
+    const mostrar = pagina => {
+      tabela.innerHTML = htmlFornecedores(fs, notas, pagina);
+      ligarDesempenhoFornecedores(tabela);
+    };
+    paginarFornecedores(painel, notas, mostrar);
+    mostrar(notas.slice(0, FORNECEDORES_POR_PAGINA));
+  });
+};
+
+function ligarDesempenhoFornecedores(el) {
   el.querySelectorAll('tr[data-ficha]').forEach((tr) => tr.addEventListener('click', (e) => {
     if (e.target.closest('button')) return;   // Zap e Editar continuam valendo
     irPara('fornecedores/' + tr.dataset.ficha);
@@ -2659,11 +2677,10 @@ TELAS.fornecedores = function (el, args) {
     window.open(linkWhats(f.telefone, 'Olá ' + (f.contato || '') + ', aqui é da ' +
       ((S.cfg.empresa || {}).nomeCurto || 'Impresilk') + '.'), '_blank');
   }));
-};
+}
 
-function htmlFornecedores(todos) {
-  // A nota informa o desempenho, sem mudar a posição alfabética do cadastro.
-  const comNota = ordenarFornecedores(todos).map((f) => Object.assign({ f }, notaFornecedor(f)));
+function htmlFornecedores(todos, comNota = ordenarFornecedores(todos).map(f => ({f, ...notaFornecedor(f)})), pagina = comNota) {
+  // Os totais são sempre globais. Apenas as linhas visíveis são montadas.
   const bons = comNota.filter((x) => !x.provisorio && x.nota != null && x.nota >= 8.5).length;
   const ruins = comNota.filter((x) => !x.provisorio && x.nota != null && x.nota < 5).length;
 
@@ -2677,7 +2694,7 @@ function htmlFornecedores(todos) {
     (comNota.length ?
       '<div class="tabela-rolagem"><table><thead><tr><th>Nome</th><th>Nota</th><th>Contato</th>' +
       '<th>Fornece</th><th class="num">Compras</th><th>No prazo</th><th></th></tr></thead><tbody>' +
-      comNota.map(({ f, nota, desempenho, estrelas, provisorio }) =>
+      pagina.map(({ f, nota, desempenho, estrelas, provisorio }) =>
         '<tr class="clicavel" data-ficha="' + esc(f.id) + '"><td><b>' + esc(f.nome) + '</b>' +
           '<div style="font-size:.8rem;color:var(--texto-fraco)">' + esc(fmt.cnpj(f.cnpj)) + '</div></td>' +
           '<td>' + selo(nota, { provisorio }) +

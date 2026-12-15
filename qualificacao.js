@@ -106,8 +106,8 @@ function convitesDoFornecedor(f) {
 }
 
 // O que o sistema sabe sem ninguém digitar nada.
-function desempenhoFornecedor(f) {
-  const compras = comprasDoFornecedor(f);
+function desempenhoFornecedor(f, historico) {
+  const compras = historico?.compras ?? comprasDoFornecedor(f);
   const entregues = compras.filter((o) => o.situacao === 'entregue');
   const canceladas = compras.filter((o) => o.situacao === 'cancelada');
 
@@ -122,7 +122,7 @@ function desempenhoFornecedor(f) {
   const completude = entregues.length ? (entregues.length - comFalta) / entregues.length : null;
 
   // Responde cotação? Em quanto tempo?
-  const convites = convitesDoFornecedor(f);
+  const convites = historico?.convites ?? convitesDoFornecedor(f);
   const respondidos = convites.filter((x) => x.convite.respondidoEm);
   const taxaResposta = convites.length ? respondidos.length / convites.length : null;
   const horas = respondidos
@@ -152,13 +152,46 @@ function desempenhoFornecedor(f) {
   };
 }
 
-function notaFornecedor(f) {
-  const d = desempenhoFornecedor(f);
+function notaFornecedor(f, historico) {
+  const d = desempenhoFornecedor(f, historico);
   const estrelas = mediaAvaliacoes(f);
   const quantasAvaliacoes = ((f.avaliacoes) || []).filter((a) => a && a.media && !a.apagadoEm).length;
   // Sem entrega nenhuma e sem avaliação, a nota não passa de um palpite.
   const provisorio = d.entregues < 3 || d.medidas < 3;
   return { nota: combinar(d.nota, estrelas), desempenho: d, estrelas, quantasAvaliacoes, provisorio };
+}
+
+// Na tabela, separar as compras e os convites numa única passagem por fonte.
+// Manter a regra da ficha individual (id OU nome normalizado) e a ordem dos
+// registros, contando uma única vez quando o id e o nome coincidem.
+function notasDeFornecedores(fornecedores) {
+  const porId = new Map(), porNome = new Map();
+  const historicos = fornecedores.map(f => {
+    const linha = {f, compras:[], convites:[]};
+    porId.set(f.id, linha);
+    const nome = chaveNome(f.nome);
+    if (nome) {
+      if (!porNome.has(nome)) porNome.set(nome, []);
+      porNome.get(nome).push(linha);
+    }
+    return linha;
+  });
+  const incluir = (id, nome, campo, dado) => {
+    const exato = porId.get(id);
+    if (exato) exato[campo].push(dado);
+    for (const linha of porNome.get(chaveNome(nome)) || []) {
+      if (linha !== exato) linha[campo].push(dado);
+    }
+  };
+  for (const o of lista('oc')) {
+    if (o.situacao !== 'rascunho') incluir(o.fornecedorId, o.fornecedor?.nome, 'compras', o);
+  }
+  for (const cot of lista('cot')) {
+    for (const convite of cot.fornecedores || []) {
+      incluir(convite.fornecedorId, convite.nome, 'convites', {cot, convite});
+    }
+  }
+  return historicos.map(h => ({f:h.f, ...notaFornecedor(h.f, h)}));
 }
 
 /* ── Avaliar depois da compra ──────────────────────────────────────────────── */

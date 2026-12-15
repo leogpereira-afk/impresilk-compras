@@ -58,9 +58,51 @@ await test('recusa por item mantém fila e indicador pendente após novo snapsho
 });
 await test('resposta sem confirmação explícita não retira trabalho da fila',async()=>{
   const h=ambiente();pendente(h);h.c.api=async()=>({ok:true,salvos:[],recusados:[]});await h.c.subirFila();assert.equal(h.run('S.fila.length'),1);assert.equal(h.run('S.reg.oc[0]._pendente'),true);
+  assert.match(h.run('S.erroSync'),/confirma/i);
+  assert.equal(h.timers.filter(fn=>fn===h.c.subirFila).length,0);
+});
+await test('um clique em sincronizar gera uma única tentativa sem confirmação',async()=>{
+  const h=ambiente();pendente(h);h.loadApp();
+  let envios=0;
+  h.c.renderSeSeguro=()=>{};
+  h.c.api=async action=>{
+    if(action==='salvarLote'){envios++;return {ok:true,salvos:[]}}
+    return {ok:true,registros:[],cfg:{},eu:{perfil:'direcao',id:'leo',proprio:true}};
+  };
+  await h.c.sincronizarAgora();
+  assert.equal(envios,1);
+  assert.equal(h.run('S.fila.length'),1);
+  assert.match(h.run('S.erroSync'),/confirma/i);
 });
 await test('confirmação de outra coleção não confirma registro homônimo',async()=>{
   const h=ambiente();pendente(h);h.c.api=async()=>({ok:true,salvos:[{_col:'sc',id:'o1'}],recusados:[]});await h.c.subirFila();assert.equal(h.run('S.fila.length'),1);
+  assert.equal(h.run('S.reg.sc.length'),0);
+  assert.match(h.run('S.erroSync'),/confirma/i);
+});
+await test('resposta contraditória ou sem sucesso não confirma um item',async()=>{
+  for(const resposta of [{ok:false},{ok:true,recusados:[{colecao:'oc',id:'o1'}]},{ok:true,salvos:'inválido'}]) {
+    const h=ambiente();pendente(h);
+    h.c.api=async()=>({salvos:[{_col:'oc',id:'o1'}],...resposta});
+    await h.c.subirFila();
+    assert.equal(h.run('S.fila.length'),1);
+    assert.match(h.run('S.erroSync'),/confirma/i);
+  }
+});
+await test('lote parcial mantém o trabalho não reconhecido, sem repetir em 300ms, e a nova tentativa recupera',async()=>{
+  const h=ambiente();pendente(h);
+  h.run("salvar('oc',{id:'o2',total:200},{semSubir:true})");
+  h.c.api=async action=>action==='salvarLote'
+    ? {ok:true,salvos:[{_col:'oc',id:'o1',total:100}],recusados:[]}
+    : {ok:true,registros:[{_col:'oc',id:'o1',total:100}],cfg:{},eu:{perfil:'direcao',id:'leo',proprio:true}};
+  await h.c.puxar();
+  assert.equal(h.run('S.fila.length'),1);
+  assert.equal(h.run('S.fila[0].registro.id'),'o2');
+  assert.match(h.run('S.erroSync'),/confirma/i);
+  assert.equal(h.timers.filter(fn=>fn===h.c.subirFila).length,0);
+  h.c.api=async()=>({ok:true,salvos:[{_col:'oc',id:'o2',total:200}],recusados:[]});
+  await h.c.subirFila();
+  assert.equal(h.run('S.fila.length'),0);
+  assert.equal(h.run('S.erroSync'),'');
 });
 await test('confirmação correta limpa apenas alteração enviada',async()=>{
   const h=ambiente();pendente(h);h.c.api=async()=>({ok:true,salvos:[{_col:'oc',id:'o1',total:100}],recusados:[]});await h.c.subirFila();assert.equal(h.run('S.fila.length'),0);assert.equal(h.run('S.reg.oc[0]._pendente'),undefined);assert.equal(JSON.parse(h.dados.get('compras_fila_v1')).length,0);

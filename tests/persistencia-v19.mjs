@@ -74,7 +74,7 @@ await test('mesmo registro aberto em duas abas não aceita sobrescrita na aba de
  const {a,b}=twoTabs();await a.start();await b.start();a.run("salvar('oc',{id:'o1',total:30},{semSubir:true})");assert.throws(()=>b.run("salvar('oc',{id:'o1',total:80},{semSubir:true})"),/consulta|aba/i);assert.equal(JSON.parse(a.data.get('compras_fila_v1'))[0].registro.total,30);
 });
 await test('snapshot de consulta não regrava o cache compartilhado nem mantém fila já confirmada',async()=>{
- const {a,b}=twoTabs();await a.start();a.run("salvar('sc',{id:'s1',nome:'pendente'},{semSubir:true})");await a.flush();await b.start();a.c.navigator.onLine=true;a.c.api=async()=>({salvos:[{_col:'sc',id:'s1',nome:'confirmado'}],recusados:[]});await a.c.subirFila();await a.flush();const cache=clone(a.db.snapshot);
+ const {a,b}=twoTabs();await a.start();a.run("salvar('sc',{id:'s1',nome:'pendente'},{semSubir:true})");await a.flush();await b.start();a.c.navigator.onLine=true;a.c.api=async()=>({ok:true,salvos:[{_col:'sc',id:'s1',nome:'confirmado'}],recusados:[]});await a.c.subirFila();await a.flush();const cache=clone(a.db.snapshot);
  b.c.navigator.onLine=true;b.c.api=async()=>({registros:[{_col:'sc',id:'s1',nome:'no servidor'}],cfg:{},eu:{perfil:'direcao',id:'leo',proprio:true}});await b.c.puxar();await b.flush();assert.equal(b.run('S.fila.length'),0);assert.equal(b.run('S.reg.sc[0].nome'),'no servidor');assert.deepEqual(a.db.snapshot,cache);
 });
 await test('logout mantém a exclusividade até a aba ser fechada',async()=>{

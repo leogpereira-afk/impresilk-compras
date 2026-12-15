@@ -394,6 +394,13 @@ function historiar(registro, o_que) {
 }
 
 let _subindo = null;
+// Vincular a ausência de confirmação à própria edição. Uma gravação mais
+// recente do mesmo registro não herda a falha da versão anterior.
+const semConfirmacao = new WeakSet();
+function avisoDaFila() {
+  if (S.fila.some(f => semConfirmacao.has(f))) return 'Há alterações sem confirmação do servidor. Confira as pendências e sincronize novamente.';
+  return S.fila.some(f => f.erro) ? 'Há alterações recusadas. Conteúdo preservado neste aparelho.' : '';
+}
 async function subirFila() {
   if (_subindo || !S.fila.length || !navigator.onLine || !abaPodeEscrever()) return;
   const rodada = {}, sessao = capturarSessaoDados();
@@ -409,10 +416,26 @@ async function subirFila() {
     // mexeu de novo no mesmo registro durante o envio, a alteração nova fica.
     // Remove pelas PRÓPRIAS entradas enviadas (identidade), não pelo número —
     // assim nem um seq repetido leva junto o que não foi enviado.
-    const recusados = r.recusados || [];
     const chave = (col, id) => col + '|' + id;
-    const aceitas = new Set((r.salvos || []).map(x => chave(x._col, x.id)));
     const enviadas = new Set(enviando);
+    const esperadas = new Set(enviando.map(f => chave(f.colecao, f.registro.id)));
+    const salvos = r?.ok === true && Array.isArray(r.salvos)
+      ? r.salvos.filter(x => x && esperadas.has(chave(x._col, x.id))) : [];
+    const recusados = r?.ok === true && Array.isArray(r.recusados)
+      ? r.recusados.filter(x => x && esperadas.has(chave(x.colecao, x.id))) : [];
+    const aceitas = new Set(salvos.map(x => chave(x._col, x.id)));
+    const negadas = new Set(recusados.map(x => chave(x.colecao, x.id)));
+    const contradicao = salvos.length !== aceitas.size || recusados.length !== negadas.size ||
+      recusados.some(x => aceitas.has(chave(x.colecao, x.id)));
+    const pendentes = S.fila.filter(f => enviadas.has(f) && (contradicao ||
+      (!aceitas.has(chave(f.colecao, f.registro.id)) && !negadas.has(chave(f.colecao, f.registro.id)))));
+    pendentes.forEach(f => semConfirmacao.add(f));
+    // Não regravar a fila/cache nem entrar no ciclo de 300 ms sem progresso.
+    // A próxima sincronização normal ou manual tentará os itens pendentes.
+    if (contradicao || (!aceitas.size && !negadas.size)) {
+      S.erroSync = avisoDaFila();
+      return;
+    }
     const proximaFila = S.fila.filter(f => !(enviadas.has(f) && aceitas.has(chave(f.colecao, f.registro.id)))).map(f => {
       const recusa = enviadas.has(f) && recusados.find(x => x.colecao === f.colecao && x.id === f.registro.id);
       return recusa ? {...f, erro: recusa.motivo || 'Gravação recusada pelo servidor'} : f;
@@ -423,7 +446,7 @@ async function subirFila() {
       detail: { qtd: recusados.length, msg: recusados[0].motivo, itens: recusados }
     }));
     const aindaNaFila = new Set(S.fila.map((f) => f.colecao + '|' + f.registro.id));
-    for (const confirmado of (r.salvos || [])) {
+    for (const confirmado of salvos) {
       const col = confirmado._col;
       const salvo = registroVisivelLocal(col, confirmado);
       if (!salvo) continue;
@@ -434,9 +457,9 @@ async function subirFila() {
       if (i >= 0) arr[i] = salvo; else arr.unshift(salvo);
     }
     gravarCache();
-    S.erroSync = S.fila.some(f => f.erro) ? 'Há alterações recusadas; conteúdo preservado neste aparelho.' : '';
+    S.erroSync = avisoDaFila();
     document.dispatchEvent(new CustomEvent('domo:dados'));
-    if (S.fila.some(f => !f.erro)) setTimeout(subirFila, 300);
+    if (!pendentes.length && S.fila.some(f => !f.erro)) setTimeout(subirFila, 300);
   } catch (e) {
     if (!sessaoDadosAtual(sessao) || e.canceladoPorSessao) return;
     S.erroSync = e.message || 'falha ao enviar';
@@ -565,7 +588,7 @@ async function puxar() {
       } catch { /* modo privado: segue sem lembrar */ }
     }
     registrarLeitura();
-    S.erroSync = S.fila.some(f => f.erro) ? 'Há alterações recusadas; conteúdo preservado neste aparelho.' : '';
+    S.erroSync = avisoDaFila();
     gravarCache();
     if (!manteveLocal && !S.fila.length && abaPodeEscrever() && /^[0-9a-f]{64}$/.test(r.selo || '')) {
       _seloCopia = {selo: r.selo, sessao: capturarSessaoDados()};
