@@ -16,22 +16,32 @@ const ARQUIVOS = [
 // confirmar que os bytes são exatamente os da versão a instalar.
 const INTEGRIDADE = {};
 const URLS = new Set(ARQUIVOS.map(caminho => new URL(caminho, self.location).href));
-async function buscar(caminho) {
-  const integrity = INTEGRIDADE[caminho];
-  if (!integrity || !('integrity' in Request.prototype)) {
-    return fetch(new Request(caminho, {cache: 'reload'}));
-  }
-  try {
-    const r = await fetch(new Request(caminho, {cache: 'force-cache', integrity}));
-    if (r.ok && !r.redirected && r.status !== 206) return r;
-  } catch { /* Tentar a versão publicada se a cópia estiver obsoleta. */ }
-  return fetch(new Request(caminho, {cache: 'reload', integrity}));
-}
 async function instalar() {
-  const respostas = await Promise.all(ARQUIVOS.map(buscar));
-  if (respostas.some(r => !r.ok || r.redirected || r.status === 206)) throw Error('Pacote incompleto');
   const cache = await caches.open(CACHE);
-  await Promise.all(respostas.map((r,i) => cache.put(ARQUIVOS[i], r)));
+  const verificar = Object.keys(INTEGRIDADE).length > 0 && 'integrity' in Request.prototype;
+  const pedidos = ARQUIVOS.map(caminho => {
+    if (!verificar) return new Request(caminho, {cache: 'reload', redirect: 'error'});
+    const integrity = INTEGRIDADE[caminho];
+    if (!integrity) throw Error('Arquivo sem integridade: ' + caminho);
+    return new Request(caminho, {cache: 'force-cache', integrity, redirect: 'error'});
+  });
+  try {
+    // Uma única operação para o pacote inteiro: falha de quota ou leitura
+    // não pode deixar o HTML novo junto a scripts de uma versão anterior.
+    await cache.addAll(pedidos);
+  } catch (erro) {
+    if (!verificar || erro.name === 'QuotaExceededError') throw erro;
+    // Diagnosticar os acertos sem sair à rede. O segundo lote confere os
+    // hashes de todos os arquivos e recarrega só os ausentes ou divergentes.
+    const segunda = await Promise.all(pedidos.map(async pedido => {
+      try {
+        const r = await fetch(new Request(pedido, {mode: 'same-origin', cache: 'only-if-cached'}));
+        if (r.ok && !r.redirected && r.status !== 206) return new Request(pedido);
+      } catch { /* arquivo ausente ou desatualizado */ }
+      return new Request(pedido, {cache: 'reload'});
+    }));
+    await cache.addAll(segunda);
+  }
   await self.skipWaiting();
 }
 self.addEventListener('install', e => e.waitUntil(instalar()));
