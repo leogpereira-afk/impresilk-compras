@@ -11,7 +11,7 @@
 //   <id>/meta   → metadados (na tabela registros, coleção interna "_arqmeta")
 //   <id>/p0, p1 → os pedaços
 // ============================================================================
-import { json, preflight } from "../_shared/cors.ts";
+import { comCors } from "../_shared/cors.ts";
 import { identificarPorCracha, podeFazer } from "../_shared/acesso.ts";
 import {
   agora,
@@ -43,7 +43,8 @@ const bytesParaB64 = (b: Uint8Array) => {
 };
 
 Deno.serve(async (req) => {
-  const pre = preflight(req);
+  const { json, preflight } = comCors(req);
+  const pre = preflight();
   if (pre) return pre;
   if (req.method !== "POST") return json({ error: "Method not allowed" }, 405);
 

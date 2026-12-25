@@ -52,6 +52,9 @@ jobs:
       - name: Sintaxe do servidor
         run: node tests/sintaxe-servidor.mjs
 
+      - name: Allowlist CORS das origens oficiais
+        run: node tests/cors-allowlist.mjs
+
       - name: Regressões da auditoria
         run: |
           node tests/compras-auditoria.mjs

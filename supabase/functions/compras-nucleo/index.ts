@@ -26,7 +26,7 @@ import { validarRede, ErroRede } from "../_shared/rede.ts";
 // verify_jwt = false no config.toml: o preflight CORS chega sem token e o
 // gateway barraria antes de o código rodar. A autorização é AQUI DENTRO.
 // ============================================================================
-import { json, preflight } from "../_shared/cors.ts";
+import { comCors } from "../_shared/cors.ts";
 import { COLECOES } from "../_shared/colecoes.ts";
 import {
   cfgSemSegredo, podeFazer, motivoRecusa, reporEscondidos,
@@ -693,7 +693,8 @@ function limparSolicitacao(r: any) {
 
 /* ══════════════════════════════════════════════════════════════════════════ */
 Deno.serve(async (req) => {
-  const pre = preflight(req);
+  const { json, preflight } = comCors(req);
+  const pre = preflight();
   if (pre) return pre;
   if (req.method !== "POST") return json({ error: "Method not allowed" }, 405);
 
