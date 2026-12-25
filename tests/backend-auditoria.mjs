@@ -42,7 +42,6 @@ function servidor(file,seed={},perfil='direcao'){
     identificarPorCracha:async()=>({...obra,perfil}),
     ...Object.fromEntries(['cfgSemSegredo','podeFazer','motivoRecusa','reporEscondidos','filtrarLeitura','perfilDe'].map(k=>[k,run(k)])),
     validarRede:async()=>{},ErroRede:class ErroRede extends Error{},
-    preflight:()=>null,json:(o,status=200)=>new Response(JSON.stringify(o),{status}),
     subirParte:async(k,b)=>{if(chunks.has(k))throw new Error('already exists');chunks.set(k,b);},
     baixarParte:async(k)=>chunks.get(k)??null,
   });
@@ -52,9 +51,19 @@ function servidor(file,seed={},perfil='direcao'){
   if(cas)vm.runInContext(cas,ctx);
   vm.runInContext('Object.assign(globalThis, (()=>{'+code('supabase/functions/_shared/rede.ts')+';return {validarRede,ErroRede};})());',ctx);
   vm.runInContext(code('supabase/functions/_shared/integridade.ts'),ctx);
+  vm.runInContext(code('supabase/functions/_shared/cors.ts'),ctx);
   vm.runInContext(code(file),ctx);
   return {ctx,records,chunks,rpcCalls:()=>rpcCalls,
-    async call(body){return handler(new Request('https://test.invalid',{method:'POST',headers:{'content-type':'application/json','x-token':'test'},body:JSON.stringify(body)}));}};
+    async call(body, origem){
+      const headers={'content-type':'application/json','x-token':'test'};
+      if (origem) headers.origin = origem;
+      return handler(new Request('https://test.invalid',{method:'POST',headers,body:JSON.stringify(body)}));
+    },
+    async options(origem){
+      const headers={};
+      if (origem) headers.origin = origem;
+      return handler(new Request('https://test.invalid',{method:'OPTIONS',headers}));
+    }};
 }
 const nucleo='supabase/functions/compras-nucleo/index.ts';
 await test('dois recebimentos simultâneos preservam 4 + 6 e fecham OC',async()=>{

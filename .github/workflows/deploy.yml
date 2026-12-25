@@ -43,6 +43,7 @@ jobs:
           node tests/rede.mjs
           node tests/produtos-transporte.mjs
           node tests/sintaxe-servidor.mjs
+          node tests/cors-allowlist.mjs
           node tests/compras-auditoria.mjs
           node tests/backend-auditoria.mjs
           node tests/experiencia-ui.mjs
