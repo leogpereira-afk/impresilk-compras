@@ -183,6 +183,73 @@ function montarShell() {
   });
 }
 
+function iconeAtalho(tipo) {
+  const desenhos = {
+    painel: 'M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z',
+    list: 'M9 5H5v16h14V5h-4M9 3h6v4H9zM9 12h6M9 16h6',
+    pedidos: 'M3 4h3l2 12h11l2-9H7M10 20h.1M18 20h.1',
+    receber: 'M4 14v5h16v-5M12 3v12M7 10l5 5 5-5',
+    menu: 'M4 6h16M4 12h16M4 18h16',
+    mais: 'M5 12h.1M12 12h.1M19 12h.1',
+    dinheiro: 'M4 19V7M4 19h16M7 14l4-4 3 2 6-7M15 5h5v5',
+    arquivos: 'M3 5h7l2 3h9v11H3z',
+  };
+  return '<svg width="21" height="21" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="' +
+    (tipo === 'mais' ? '4' : '1.85') + '" stroke-linecap="round" stroke-linejoin="round"><path d="' + desenhos[tipo] + '"/></svg>';
+}
+
+function atalhosCompras() {
+  const menu = document.getElementById('menu');
+  const corpo = menu?.closest?.('.app');
+  if (!corpo) return;
+  let barra = corpo.querySelector('.imp-atalhos');
+  if (!barra) {
+    barra = document.createElement('nav');
+    barra.className = 'imp-atalhos';
+    barra.setAttribute('aria-label','Atalhos de Compras');
+    corpo.append(barra);
+  }
+  const prioridades = [
+    ['painel','Painel','painel'], ['solicitacoes','Solicitações','list'],
+    ['cotacoes','Cotações','dinheiro'], ['compras','Ordens','pedidos'],
+    ['recebimento','Receber','receber'], ['acompanhamento','Andamento','list'],
+    ['materiais','Materiais','arquivos'], ['catalogos','Catálogos','arquivos']
+  ];
+  const atalhos = [];
+  for (const [rota, nome, icone] of prioridades) {
+    const original = menu.querySelector('a[href="#/' + rota + '"]');
+    if (!original || original.hidden || atalhos.length >= 4) continue;
+    const link = original.cloneNode(false);
+    link.className = 'imp-item';
+    link.title = original.textContent.trim();
+    link.innerHTML = iconeAtalho(icone) + '<span>' + nome + '</span>';
+    link.onclick = e => {
+      if (location.hash === link.hash && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
+        e.preventDefault();
+        corpo.querySelector('.conteudo').scrollTop = 0;
+      }
+    };
+    atalhos.push(link);
+  }
+  const mais = document.createElement('button');
+  mais.type = 'button';
+  mais.className = 'imp-item imp-ver-menu';
+  if (!atalhos.some(a=>a.hasAttribute('aria-current'))) mais.classList.add('imp-atual');
+  mais.setAttribute('aria-controls','lateralMenu');
+  mais.innerHTML = iconeAtalho('mais') + '<span class="imp-movel">Mais</span><span class="imp-grande">Menu</span>';
+  mais.onclick = () => {
+    if (window.matchMedia('(max-width: 900px)').matches) document.getElementById('btnMenu').click();
+    else {
+      corpo.classList.toggle('imp-recolhido');
+      sincronizarMenuAcessivel();
+    }
+  };
+  const foco = document.activeElement;
+  const tinhaFoco = barra.contains(foco);
+  barra.replaceChildren(...atalhos, mais);
+  if (tinhaFoco) (atalhos.find(a=>a.hash === foco.hash) || mais).focus({preventScroll:true});
+}
+
 function pintarMenu(telaAtiva) {
   const visivel = MENU.filter((m) => m.grupo || podeVer(m.rota));
   // Grupo sem nenhum item visível não aparece (o pessoal da empresa não vê o
@@ -196,6 +263,7 @@ function pintarMenu(telaAtiva) {
   }).join('');
   document.getElementById('menu').innerHTML = html;
   document.querySelector('#menu a.ativo')?.setAttribute('aria-current','page');
+  atalhosCompras();
   sincronizarMenuAcessivel();
 
   const pend = S.fila.length;
@@ -434,11 +502,13 @@ window.addEventListener('hashchange', async () => {
   if (!PUBLICAS.includes(rotaAtual().tela) && !_controleAbasIniciado) await iniciarControleAbas();
   S.formAberto = false;
   render(); window.scrollTo(0, 0);
+  const area = document.querySelector('#app .conteudo');
+  if (area) area.scrollTop = 0;
 });
 window.addEventListener('resize',()=>sincronizarMenuAcessivel());
 document.addEventListener('click', e => {
   if (!document.body.classList.contains('menu-aberto') || !window.matchMedia('(max-width: 900px)').matches ||
-      e.target.closest('#lateralMenu, #btnMenu, .fundo-modal')) return;
+      e.target.closest('#lateralMenu, #btnMenu, .fundo-modal, .imp-ver-menu')) return;
   document.body.classList.remove('menu-aberto');
   sincronizarMenuAcessivel();
   document.getElementById('btnMenu')?.focus();

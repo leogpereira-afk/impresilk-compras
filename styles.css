@@ -737,3 +737,66 @@ button, .btn { min-height: 40px; }
   .recebimento-saldos { gap: 8px; }
   .toasts-modal { padding: 12px 16px 16px; }
 }
+
+
+/* Navegação do Painel. Os documentos impressos preservam o layout original. */
+@media screen {
+  :root { --imp-base: calc(66px + env(safe-area-inset-bottom, 0px)); }
+  body .imp-atalhos {
+    box-sizing:border-box; position:fixed; inset:auto 0 0; z-index:32;
+    display:flex; justify-content:center; align-items:center; gap:6px;
+    width:auto; max-width:none; height:var(--imp-base); min-height:0;
+    margin:0; padding:5px max(6px,env(safe-area-inset-right)) calc(5px + env(safe-area-inset-bottom,0px)) max(6px,env(safe-area-inset-left));
+    background:#fff; color:#496073; border:0; border-top:1px solid #dae5e9;
+    box-shadow:0 -3px 14px #102e4408; overflow:visible; flex-wrap:nowrap;
+  }
+  body .imp-atalhos :is(a.imp-item,button.imp-item,summary.imp-item) {
+    position:relative; display:flex; flex-flow:row nowrap; justify-content:center; align-items:center;
+    gap:8px; min-height:48px; min-width:0; width:auto; padding:5px 16px; margin:0;
+    line-height:1.2; font:600 14px/1.25 system-ui,sans-serif; color:#506579;
+    box-sizing:border-box; background:transparent; border:0; border-radius:15px;
+    text-decoration:none; box-shadow:none; cursor:pointer; touch-action:manipulation;
+  }
+  body .imp-atalhos .imp-item svg { flex:none; width:21px; height:21px; }
+  body .imp-atalhos .imp-item:focus-visible {outline:3px solid #078a80;outline-offset:-2px}
+  body .imp-atalhos .imp-item:hover { background:#edf7f6 }
+  body .imp-atalhos .imp-item:is(.imp-atual,[aria-current="page"],[aria-expanded="true"]),
+  body .imp-atalhos details[open] summary.imp-item {background:#ddf6f1;color:#00625e;box-shadow:none}
+  body .imp-atalhos [hidden] { display:none!important }
+  @media (max-width:900px) {
+    body .imp-atalhos {gap:2px}
+    body .imp-atalhos :is(a.imp-item,button.imp-item,summary.imp-item) {
+      flex:1 1 0; flex-direction:column; padding:4px 0; gap:4px; min-height:54px;
+      font-size:clamp(10px,2.76vw,12px); letter-spacing:-.12px;
+    }
+  }
+  @media (max-height:500px) {
+    :root { --imp-base:calc(50px + env(safe-area-inset-bottom,0px)) }
+    body .imp-atalhos :is(a.imp-item,button.imp-item,summary.imp-item) {min-height:44px;gap:2px;font-size:10px}
+    body .imp-atalhos .imp-item svg {width:17px;height:17px}
+  }
+}
+@media print { .imp-atalhos {display:none!important} }
+
+@media screen {
+  html:has(#lateralMenu),body:has(#lateralMenu) {height:100%;overflow:hidden}
+  #app .app:has(.imp-atalhos) {min-height:0;height:calc(100vh - var(--imp-base));height:calc(100dvh - var(--imp-base))}
+  #app .app .conteudo {overflow:auto;max-height:100%;overscroll-behavior:contain;scroll-padding-top:94px}
+  #app .app .conteudo>.topo {flex-shrink:0}
+  #app .app .pagina {padding-bottom:32px}
+  #app .imp-atalhos .imp-ver-menu:not(.imp-atual) {color:#506579;background:transparent}
+  #app .imp-atalhos .imp-movel {display:none}
+  body:has(#lateralMenu) #toasts {bottom:calc(var(--imp-base) + 10px)}
+  @media (min-width:901px) {
+    #app .app .lateral {height:calc(100dvh - var(--imp-base));bottom:var(--imp-base)}
+    #app .app.imp-recolhido .lateral {display:none}
+    #app .app.imp-recolhido .conteudo {margin-left:0}
+  }
+  @media (max-width:900px) {
+    #app .app .conteudo>.topo {position:relative;top:auto}
+    #app .app .conteudo {scroll-padding-top:10px}
+    #app .imp-atalhos .imp-grande {display:none}
+    #app .imp-atalhos .imp-movel {display:inline}
+    #app .app .lateral {max-width:90vw}
+  }
+}

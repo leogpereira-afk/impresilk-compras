@@ -300,7 +300,14 @@ function sincronizarMenuAcessivel() {
   const lateral = document.querySelector('.lateral'), botao = document.getElementById('btnMenu');
   if (!lateral || !botao) return;
   const pequeno = window.matchMedia('(max-width: 900px)').matches;
-  const aberto = !pequeno || document.body.classList.contains('menu-aberto');
+  const aberto = pequeno ? document.body.classList.contains('menu-aberto') :
+    !lateral.closest?.('.imp-recolhido');
+  const atalho = document.querySelector('.imp-ver-menu');
+  if (atalho) {
+    atalho.setAttribute('aria-expanded', String(aberto));
+    atalho.setAttribute('aria-label', pequeno ? (aberto ? 'Fechar menu' : 'Mais') : (aberto ? 'Recolher menu' : 'Mostrar menu'));
+    atalho.querySelector('.imp-grande').textContent = aberto ? 'Recolher' : 'Menu';
+  }
   lateral.id = lateral.id || 'lateralMenu';
   lateral.inert = !aberto;
   if (aberto) lateral.removeAttribute('aria-hidden');
