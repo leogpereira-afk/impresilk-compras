@@ -494,6 +494,10 @@ function pintarMenuSeguro() {
 
 window.addEventListener('hashchange', async () => {
   const destino=location.hash;
+  if (document.body.classList.contains("menu-aberto")) {
+    document.body.classList.remove('menu-aberto');
+    sincronizarMenuAcessivel();
+  }
   if(S.formSujo){
     history.replaceState(null,'',_rotaRenderizada);
     if(!await permitirSaidaEdicao())return;
@@ -505,7 +509,10 @@ window.addEventListener('hashchange', async () => {
   const area = document.querySelector('#app .conteudo');
   if (area) area.scrollTop = 0;
 });
-window.addEventListener('resize',()=>sincronizarMenuAcessivel());
+window.addEventListener('resize',()=>{
+  if (!window.matchMedia('(max-width: 900px)').matches) document.body.classList.remove('menu-aberto');
+  sincronizarMenuAcessivel();
+});
 document.addEventListener('click', e => {
   if (!document.body.classList.contains('menu-aberto') || !window.matchMedia('(max-width: 900px)').matches ||
       e.target.closest('#lateralMenu, #btnMenu, .fundo-modal, .imp-ver-menu')) return;
